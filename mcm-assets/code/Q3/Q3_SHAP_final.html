@@ -1,0 +1,1335 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Q3_SHAP_final.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q3 · Feature Impact Analysis</h1><p>Q3_SHAP_final.ipynb</p><details><summary>Code cell 1</summary><pre>import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score, mean_squared_error
+
+import shap
+import xgboost as xgb
+
+warnings.filterwarnings(&quot;ignore&quot;)
+plt.rcParams[&quot;figure.dpi&quot;] = 160
+
+
+# =========================
+# 1) Load X/y (saved files)
+# =========================
+def load_Xy(X_path, y_path):
+    X = pd.read_csv(X_path)
+    y_df = pd.read_csv(y_path)
+
+    # y could be a 1-col df
+    y = y_df.iloc[:, 0] if y_df.shape[1] &gt;= 1 else y_df
+
+    # safety: numeric + clean
+    X = X.replace([np.inf, -np.inf], np.nan)
+    X = X.fillna(X.mean(numeric_only=True)).fillna(0.0).astype(float)
+
+    y = pd.to_numeric(y, errors=&quot;coerce&quot;).astype(float)
+
+    mask = y.notna()
+    X = X.loc[mask].reset_index(drop=True)
+    y = y.loc[mask].reset_index(drop=True)
+    return X, y
+
+
+# =========================
+# 2) Train XGBoost
+# =========================
+def train_xgb_regressor(X, y, random_state=42):
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=random_state
+    )
+
+    model = xgb.XGBRegressor(
+        n_estimators=250,
+        learning_rate=0.05,
+        max_depth=4,
+        subsample=0.85,
+        colsample_bytree=0.85,
+        random_state=random_state
+    )
+
+    model.fit(X_train, y_train)
+    pred = model.predict(X_test)
+
+    r2 = r2_score(y_test, pred)
+    rmse = float(np.sqrt(mean_squared_error(y_test, pred)))
+
+    return model, X_train, X_test, y_train, y_test, r2, rmse
+
+
+# =========================
+# 3) SHAP Explainer helper
+# =========================
+def get_shap_values(model, X_background, X_eval):
+    &quot;&quot;&quot;
+    Use SHAP&#x27;s unified explainer (works well for tree models).
+    &quot;&quot;&quot;
+    explainer = shap.Explainer(model, X_background)
+    shap_values = explainer(X_eval)
+    return shap_values
+
+
+# =========================
+# 4) Plot: SHAP bar (Spectral)
+# =========================
+def plot_shap_bar(shap_values, X_eval, title=&quot;Target&quot;, top_k=15, figsize=(7, 5)):
+    mean_abs = np.abs(shap_values.values).mean(axis=0)
+    idx = np.argsort(mean_abs)[::-1][:top_k]
+    feats = X_eval.columns[idx]
+
+    colors = plt.cm.Spectral(np.linspace(0, 1, len(feats)))
+
+    plt.figure(figsize=figsize)
+    plt.barh(
+        range(len(feats)),
+        mean_abs[idx][::-1],
+        color=colors[::-1],
+        alpha=0.85
+    )
+    plt.yticks(range(len(feats)), feats[::-1], fontsize=10)
+    plt.xlabel(&quot;Mean |SHAP value|&quot;)
+    plt.title(f&quot;SHAP importance ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 5) Plot: SHAP beeswarm (coolwarm)
+# =========================
+def plot_shap_beeswarm(shap_values, X_eval, title=&quot;Target&quot;, top_k=15, figsize=(7, 6)):
+    plt.figure(figsize=figsize)
+    shap.summary_plot(
+        shap_values,
+        X_eval,
+        max_display=top_k,
+        show=False,
+        cmap=&quot;coolwarm&quot;,
+        color_bar=True,
+        plot_size=None
+    )
+    plt.title(f&quot;SHAP distribution ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.ylabel(&quot;&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 6) Plot: SHAP donut (Spectral)
+# =========================
+def plot_shap_top_feature_share(shap_values, X_eval, title=&quot;Target&quot;, top_k=10, figsize=(6.5, 6)):
+    mean_abs = np.abs(shap_values.values).mean(axis=0)
+    s = pd.Series(mean_abs, index=X_eval.columns).sort_values(ascending=False)
+    top = s.head(top_k)
+
+    colors = plt.cm.Spectral(np.linspace(0, 1, len(top)))
+
+    plt.figure(figsize=figsize)
+    wedges, *_ = plt.pie(
+        top.values,
+        labels=None,
+        autopct=&quot;%1.1f%%&quot;,
+        startangle=45,
+        pctdistance=0.82,
+        colors=colors,
+        wedgeprops=dict(width=0.38, edgecolor=&quot;w&quot;)
+    )
+    plt.text(0, 0, &quot;Impact\nshare&quot;, ha=&quot;center&quot;, va=&quot;center&quot;,
+             fontsize=12, fontweight=&quot;bold&quot;)
+    plt.title(f&quot;Top feature share ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+
+    plt.legend(
+        wedges, top.index.tolist(),
+        title=&quot;Features&quot;,
+        loc=&quot;center left&quot;,
+        bbox_to_anchor=(1.02, 0.5),
+        frameon=False
+    )
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 7) Plot: SHAP waterfall (default)
+# =========================
+def plot_shap_waterfall(shap_values, title=&quot;Target&quot;, max_display=12, figsize=(8, 6)):
+    idx = int(np.argmax(np.abs(shap_values.values).sum(axis=1)))
+
+    plt.figure(figsize=figsize)
+    shap.plots.waterfall(
+        shap_values[idx],
+        max_display=max_display,
+        show=False
+    )
+    plt.title(f&quot;Waterfall ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 8) Plot: SHAP dependence (default SHAP logic)
+# =========================
+def plot_shap_dependence(shap_values, X_eval, feature=None, title=&quot;Target&quot;, figsize=(6, 5)):
+    if feature is None:
+        mean_abs = np.abs(shap_values.values).mean(axis=0)
+        feature = X_eval.columns[int(np.argmax(mean_abs))]
+
+    plt.figure(figsize=figsize)
+    shap.plots.scatter(
+        shap_values[:, feature],
+        color=shap_values,   # match your reference code
+        show=False
+    )
+    plt.title(f&quot;Dependence: {feature} ({title})&quot;, fontsize=13, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 9) Optional: pick best pro/partner feature for dependence
+# =========================
+def pick_best_prefix_feature(shap_values, X_eval, prefix):
+    cols = [c for c in X_eval.columns if c.startswith(prefix)]
+    if not cols:
+        return None
+    mean_abs = np.abs(shap_values.values).mean(axis=0)
+    s = pd.Series(mean_abs, index=X_eval.columns)
+    return s[cols].sort_values(ascending=False).index[0]
+
+
+# =========================
+# 10) Main
+# =========================
+def main():
+    FAN_X_PATH   = &quot;fan_X_shap_ready.csv&quot;
+    FAN_Y_PATH   = &quot;fan_y_shap_ready.csv&quot;
+    JUDGE_X_PATH = &quot;judge_X_shap_ready.csv&quot;
+    JUDGE_Y_PATH = &quot;judge_y_shap_ready.csv&quot;
+
+    # ---------- Load ----------
+    X_fan, y_fan = load_Xy(FAN_X_PATH, FAN_Y_PATH)
+    X_jud, y_jud = load_Xy(JUDGE_X_PATH, JUDGE_Y_PATH)
+
+    # ---------- Train ----------
+    model_f, Xf_train, Xf_test, yf_train, yf_test, r2_f, rmse_f = train_xgb_regressor(X_fan, y_fan)
+    model_j, Xj_train, Xj_test, yj_train, yj_test, r2_j, rmse_j = train_xgb_regressor(X_jud, y_jud)
+
+    print(f&quot;[Fan]   R2={r2_f:.4f}, RMSE={rmse_f:.4f}, X_test={Xf_test.shape}&quot;)
+    print(f&quot;[Judge] R2={r2_j:.4f}, RMSE={rmse_j:.4f}, X_test={Xj_test.shape}&quot;)
+
+    # ---------- SHAP ----------
+    shap_f = get_shap_values(model_f, Xf_train, Xf_test)
+    shap_j = get_shap_values(model_j, Xj_train, Xj_test)
+
+    # =========================
+    # FAN plots
+    # =========================
+    plot_shap_top_feature_share(shap_f, Xf_test, title=&quot;Fan Vote Share&quot;, top_k=10, figsize=(6.5, 6))
+    plot_shap_bar(shap_f, Xf_test, title=&quot;Fan Vote Share&quot;, top_k=15, figsize=(7, 5))
+    plot_shap_beeswarm(shap_f, Xf_test, title=&quot;Fan Vote Share&quot;, top_k=15, figsize=(7, 6))
+    plot_shap_waterfall(shap_f, title=&quot;Fan Vote Share&quot;, max_display=12, figsize=(8, 6))
+    plot_shap_dependence(shap_f, Xf_test, feature=None, title=&quot;Fan Vote Share&quot;, figsize=(6, 5))
+
+    best_partner = pick_best_prefix_feature(shap_f, Xf_test, &quot;ballroom_partner_&quot;)
+    if best_partner is not None:
+        plot_shap_dependence(shap_f, Xf_test, feature=best_partner, title=&quot;Fan Vote Share (Best Partner)&quot;, figsize=(6, 5))
+
+    # =========================
+    # JUDGE plots
+    # =========================
+    plot_shap_top_feature_share(shap_j, Xj_test, title=&quot;Judge Score&quot;, top_k=10, figsize=(6.5, 6))
+    plot_shap_bar(shap_j, Xj_test, title=&quot;Judge Score&quot;, top_k=15, figsize=(7, 5))
+    plot_shap_beeswarm(shap_j, Xj_test, title=&quot;Judge Score&quot;, top_k=15, figsize=(7, 6))
+    plot_shap_waterfall(shap_j, title=&quot;Judge Score&quot;, max_display=12, figsize=(8, 6))
+    plot_shap_dependence(shap_j, Xj_test, feature=None, title=&quot;Judge Score&quot;, figsize=(6, 5))
+
+    best_pro = pick_best_prefix_feature(shap_j, Xj_test, &quot;pro_dancer_&quot;)
+    if best_pro is not None:
+        plot_shap_dependence(shap_j, Xj_test, feature=best_pro, title=&quot;Judge Score (Best Pro)&quot;, figsize=(6, 5))
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre></details><details><summary>Code cell 2</summary><pre># %matplotlib inline   # 如果你在 Jupyter，建议打开
+
+import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score, mean_squared_error
+from scipy.stats import spearmanr
+
+import shap
+import xgboost as xgb
+
+warnings.filterwarnings(&quot;ignore&quot;)
+plt.rcParams[&quot;figure.dpi&quot;] = 160
+
+
+# =========================
+# 1) Load X/y
+# =========================
+def load_Xy(X_path, y_path):
+    X = pd.read_csv(X_path)
+    y_df = pd.read_csv(y_path)
+    y = y_df.iloc[:, 0] if y_df.shape[1] &gt;= 1 else y_df
+
+    X = X.replace([np.inf, -np.inf], np.nan)
+    X = X.fillna(X.mean(numeric_only=True)).fillna(0.0).astype(float)
+
+    y = pd.to_numeric(y, errors=&quot;coerce&quot;).astype(float)
+    mask = y.notna()
+    return X.loc[mask].reset_index(drop=True), y.loc[mask].reset_index(drop=True)
+
+
+# =========================
+# 2) Train XGBoost
+# =========================
+def train_xgb_regressor(X, y, random_state=42):
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=random_state
+    )
+
+    model = xgb.XGBRegressor(
+        n_estimators=250,
+        learning_rate=0.05,
+        max_depth=4,
+        subsample=0.85,
+        colsample_bytree=0.85,
+        random_state=random_state
+    )
+
+    model.fit(X_train, y_train)
+    pred = model.predict(X_test)
+    r2 = r2_score(y_test, pred)
+    rmse = float(np.sqrt(mean_squared_error(y_test, pred)))
+    return model, X_train, X_test, y_train, y_test, r2, rmse
+
+
+# =========================
+# 3) SHAP helpers
+# =========================
+def get_shap_values(model, X_background, X_eval):
+    explainer = shap.Explainer(model, X_background)
+    return explainer(X_eval)
+
+
+def mean_abs_shap(shap_values, feature_names):
+    vals = np.abs(shap_values.values).mean(axis=0)
+    return pd.Series(vals, index=feature_names)
+
+
+# ============================================================
+# Plot 1) Rank correlation scatter (coolwarm)
+# ============================================================
+def plot_shap_rank_correlation(imp_fan, imp_judge, top_n=30,
+                               title=&quot;SHAP Rank Correlation&quot;):
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n)
+
+    df[&quot;rank_fan&quot;] = df[&quot;fan&quot;].rank(ascending=False)
+    df[&quot;rank_judge&quot;] = df[&quot;judge&quot;].rank(ascending=False)
+    df[&quot;rank_gap&quot;] = df[&quot;rank_fan&quot;] - df[&quot;rank_judge&quot;]
+
+    rho, p = spearmanr(df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;])
+
+    plt.figure(figsize=(7, 6))
+    sc = plt.scatter(
+        df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;],
+        c=df[&quot;rank_gap&quot;],
+        cmap=&quot;coolwarm&quot;,
+        alpha=0.85
+    )
+    plt.colorbar(sc, label=&quot;Rank gap (Fan − Judge)&quot;)
+
+    mn = min(df[&quot;rank_fan&quot;].min(), df[&quot;rank_judge&quot;].min())
+    mx = max(df[&quot;rank_fan&quot;].max(), df[&quot;rank_judge&quot;].max())
+    plt.plot([mn, mx], [mn, mx], linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+
+    plt.gca().invert_xaxis()
+    plt.gca().invert_yaxis()
+    plt.xlabel(&quot;Fan feature rank (1 = most important)&quot;)
+    plt.ylabel(&quot;Judge feature rank (1 = most important)&quot;)
+    plt.title(f&quot;{title}\nSpearman ρ = {rho:.3f} (p = {p:.3g})&quot;,
+              fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# ============================================================
+# Plot 2) Importance difference bar (Spectral)
+# ============================================================
+def plot_shap_importance_difference(imp_fan, imp_judge, top_n=25,
+                                   title=&quot;Importance Difference (Fan − Judge)&quot;):
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;delta&quot;] = df[&quot;fan&quot;] - df[&quot;judge&quot;]
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n)
+    df = df.sort_values(&quot;delta&quot;)
+
+    # color by delta using Spectral
+    norm = plt.Normalize(df[&quot;delta&quot;].min(), df[&quot;delta&quot;].max())
+    colors = plt.cm.Spectral(norm(df[&quot;delta&quot;].values))
+
+    plt.figure(figsize=(8, 7))
+    plt.barh(df.index, df[&quot;delta&quot;], color=colors)
+    plt.axvline(0, linestyle=&quot;--&quot;, color=&quot;black&quot;)
+    plt.xlabel(&quot;Δ mean(|SHAP|) = Fan − Judge&quot;)
+    plt.title(title, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# ============================================================
+# Plot 3) Side-by-side dependence compare (Spectral)
+# ============================================================
+def _binned_mean(x, y, n_bins=12):
+    bins = np.linspace(np.nanmin(x), np.nanmax(x), n_bins + 1)
+    inds = np.digitize(x, bins) - 1
+    centers, means = [], []
+    for b in range(n_bins):
+        mask = inds == b
+        if mask.sum() &gt;= 3:
+            centers.append(np.nanmean(x[mask]))
+            means.append(np.nanmean(y[mask]))
+    return np.array(centers), np.array(means)
+
+
+def plot_shap_dependence_compare(feature, X_fan, shap_fan,
+                                 X_judge, shap_judge,
+                                 title=&quot;Dependence Compare&quot;, n_bins=12):
+
+    fan_color = plt.cm.Spectral(0.75)
+    judge_color = plt.cm.Spectral(0.25)
+
+    x_f = X_fan[feature].values
+    y_f = shap_fan[:, feature].values
+    x_j = X_judge[feature].values
+    y_j = shap_judge[:, feature].values
+
+    cx_f, my_f = _binned_mean(x_f, y_f, n_bins)
+    cx_j, my_j = _binned_mean(x_j, y_j, n_bins)
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
+
+    axes[0].scatter(x_f, y_f, alpha=0.35, color=fan_color)
+    axes[0].plot(cx_f, my_f, linewidth=2, color=fan_color)
+    axes[0].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[0].set_title(&quot;Fan&quot;, fontweight=&quot;bold&quot;)
+    axes[0].set_xlabel(feature)
+    axes[0].set_ylabel(&quot;SHAP value&quot;)
+
+    axes[1].scatter(x_j, y_j, alpha=0.35, color=judge_color)
+    axes[1].plot(cx_j, my_j, linewidth=2, color=judge_color)
+    axes[1].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[1].set_title(&quot;Judge&quot;, fontweight=&quot;bold&quot;)
+    axes[1].set_xlabel(feature)
+
+    fig.suptitle(f&quot;{title}: {feature}&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 4) Main
+# =========================
+def main():
+    FAN_X_PATH   = &quot;fan_X_shap_ready.csv&quot;
+    FAN_Y_PATH   = &quot;fan_y_shap_ready.csv&quot;
+    JUDGE_X_PATH = &quot;judge_X_shap_ready.csv&quot;
+    JUDGE_Y_PATH = &quot;judge_y_shap_ready.csv&quot;
+
+    feature_for_dependence = &quot;week&quot;  # or age, etc.
+
+    X_fan, y_fan = load_Xy(FAN_X_PATH, FAN_Y_PATH)
+    X_jud, y_jud = load_Xy(JUDGE_X_PATH, JUDGE_Y_PATH)
+
+    all_cols = sorted(set(X_fan.columns).union(set(X_jud.columns)))
+    X_fan = X_fan.reindex(columns=all_cols, fill_value=0.0)
+    X_jud = X_jud.reindex(columns=all_cols, fill_value=0.0)
+
+    model_f, Xf_tr, Xf_te, *_ = train_xgb_regressor(X_fan, y_fan)
+    model_j, Xj_tr, Xj_te, *_ = train_xgb_regressor(X_jud, y_jud)
+
+    shap_f = get_shap_values(model_f, Xf_tr, Xf_te)
+    shap_j = get_shap_values(model_j, Xj_tr, Xj_te)
+
+    imp_f = mean_abs_shap(shap_f, Xf_te.columns)
+    imp_j = mean_abs_shap(shap_j, Xj_te.columns)
+
+    plot_shap_rank_correlation(imp_f, imp_j, top_n=35,
+                               title=&quot;Feature Importance Agreement (Fan vs Judge)&quot;)
+
+    plot_shap_importance_difference(imp_f, imp_j, top_n=30,
+                                    title=&quot;Which Factors Matter More to Fans vs Judges?&quot;)
+
+    plot_shap_dependence_compare(feature_for_dependence,
+                                 Xf_te, shap_f,
+                                 Xj_te, shap_j,
+                                 title=&quot;Mechanism Difference&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre></details><details><summary>Code cell 3</summary><pre># %matplotlib inline  # 在 Jupyter 里建议打开
+import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score, mean_squared_error
+from scipy.stats import spearmanr
+
+import shap
+import xgboost as xgb
+
+warnings.filterwarnings(&quot;ignore&quot;)
+plt.rcParams[&quot;figure.dpi&quot;] = 160
+
+
+# =========================
+# 1) Load X/y
+# =========================
+def load_Xy(X_path, y_path):
+    X = pd.read_csv(X_path)
+    y_df = pd.read_csv(y_path)
+    y = y_df.iloc[:, 0] if y_df.shape[1] &gt;= 1 else y_df
+
+    X = X.replace([np.inf, -np.inf], np.nan)
+    X = X.fillna(X.mean(numeric_only=True)).fillna(0.0).astype(float)
+
+    y = pd.to_numeric(y, errors=&quot;coerce&quot;).astype(float)
+    mask = y.notna()
+    return X.loc[mask].reset_index(drop=True), y.loc[mask].reset_index(drop=True)
+
+
+# =========================
+# 2) Train XGBoost
+# =========================
+def train_xgb_regressor(X, y, random_state=42):
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=random_state
+    )
+
+    model = xgb.XGBRegressor(
+        n_estimators=250,
+        learning_rate=0.05,
+        max_depth=4,
+        subsample=0.85,
+        colsample_bytree=0.85,
+        random_state=random_state
+    )
+
+    model.fit(X_train, y_train)
+    pred = model.predict(X_test)
+    r2 = r2_score(y_test, pred)
+    rmse = float(np.sqrt(mean_squared_error(y_test, pred)))
+    return model, X_train, X_test, y_train, y_test, r2, rmse
+
+
+# =========================
+# 3) SHAP helpers
+# =========================
+def get_shap_values(model, X_background, X_eval):
+    explainer = shap.Explainer(model, X_background)
+    return explainer(X_eval)
+
+
+def mean_abs_shap(shap_values, feature_names):
+    vals = np.abs(shap_values.values).mean(axis=0)
+    return pd.Series(vals, index=feature_names)
+
+
+# ============================================================
+# Plot 1) Rank correlation scatter + side table for biggest gaps
+# ============================================================
+def plot_shap_rank_correlation(imp_fan, imp_judge, top_n=30, n_label=8,
+                               title=&quot;SHAP Rank Correlation&quot;):
+
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n).copy()
+
+    # ranks (1 = most important)
+    df[&quot;rank_fan&quot;] = df[&quot;fan&quot;].rank(ascending=False, method=&quot;average&quot;)
+    df[&quot;rank_judge&quot;] = df[&quot;judge&quot;].rank(ascending=False, method=&quot;average&quot;)
+    df[&quot;rank_gap&quot;] = df[&quot;rank_fan&quot;] - df[&quot;rank_judge&quot;]
+    df[&quot;abs_gap&quot;] = df[&quot;rank_gap&quot;].abs()
+
+    rho, p = spearmanr(df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;])
+
+    # pick biggest abs gaps for table + light annotation
+    df_big = df.sort_values(&quot;abs_gap&quot;, ascending=False).head(min(n_label, len(df))).copy()
+
+    # --- layout: scatter + table on the right
+    fig, (ax, ax_tbl) = plt.subplots(
+        1, 2, figsize=(10.8, 6),
+        gridspec_kw={&quot;width_ratios&quot;: [1.0, 0.72]}
+    )
+
+    sc = ax.scatter(
+        df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;],
+        c=df[&quot;rank_gap&quot;],
+        cmap=&quot;coolwarm&quot;,
+        alpha=0.85
+    )
+    cbar = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.04)
+    cbar.set_label(&quot;Rank gap (Fan − Judge)&quot;)
+
+    mn = min(df[&quot;rank_fan&quot;].min(), df[&quot;rank_judge&quot;].min())
+    mx = max(df[&quot;rank_fan&quot;].max(), df[&quot;rank_judge&quot;].max())
+    ax.plot([mn, mx], [mn, mx], linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+
+    # annotate the biggest-gap points lightly
+    for feat in df_big.index:
+        ax.annotate(
+            feat,
+            (df.loc[feat, &quot;rank_fan&quot;], df.loc[feat, &quot;rank_judge&quot;]),
+            textcoords=&quot;offset points&quot;,
+            xytext=(6, 4),
+            fontsize=8,
+            alpha=0.9
+        )
+
+    ax.invert_xaxis()
+    ax.invert_yaxis()
+    ax.set_xlabel(&quot;Fan feature rank (1 = most important)&quot;)
+    ax.set_ylabel(&quot;Judge feature rank (1 = most important)&quot;)
+    ax.set_title(f&quot;{title}\nSpearman ρ = {rho:.3f} (p = {p:.3g})&quot;, fontweight=&quot;bold&quot;)
+
+    # ---- side table
+    ax_tbl.axis(&quot;off&quot;)
+    show_cols = [&quot;rank_fan&quot;, &quot;rank_judge&quot;, &quot;rank_gap&quot;]
+    tbl_df = df_big[show_cols].copy()
+    tbl_df = tbl_df.rename(columns={
+        &quot;rank_fan&quot;: &quot;FanRank&quot;,
+        &quot;rank_judge&quot;: &quot;JudgeRank&quot;,
+        &quot;rank_gap&quot;: &quot;Gap&quot;
+    })
+    tbl_df.insert(0, &quot;Feature&quot;, tbl_df.index)
+
+    cell_text = []
+    for _, row in tbl_df.iterrows():
+        cell_text.append([
+            str(row[&quot;Feature&quot;]),
+            f&quot;{row[&#x27;FanRank&#x27;]:.0f}&quot;,
+            f&quot;{row[&#x27;JudgeRank&#x27;]:.0f}&quot;,
+            f&quot;{row[&#x27;Gap&#x27;]:+.0f}&quot;,
+        ])
+
+    table = ax_tbl.table(
+        cellText=cell_text,
+        colLabels=[&quot;Feature&quot;, &quot;Fan&quot;, &quot;Judge&quot;, &quot;Gap&quot;],
+        loc=&quot;center&quot;,
+        cellLoc=&quot;left&quot;,
+        colLoc=&quot;left&quot;
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(8)
+    table.scale(1.0, 1.25)
+    ax_tbl.set_title(&quot;Largest rank gaps&quot;, fontweight=&quot;bold&quot;, fontsize=10)
+
+    plt.tight_layout()
+    plt.show()
+
+
+# ============================================================
+# Plot 2) Importance difference bar (Spectral)
+# ============================================================
+def plot_shap_importance_difference(imp_fan, imp_judge, top_n=25,
+                                   title=&quot;Importance Difference (Fan − Judge)&quot;):
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;delta&quot;] = df[&quot;fan&quot;] - df[&quot;judge&quot;]
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n)
+    df = df.sort_values(&quot;delta&quot;)
+
+    norm = plt.Normalize(df[&quot;delta&quot;].min(), df[&quot;delta&quot;].max())
+    colors = plt.cm.Spectral(norm(df[&quot;delta&quot;].values))
+
+    plt.figure(figsize=(8, 7))
+    plt.barh(df.index, df[&quot;delta&quot;], color=colors)
+    plt.axvline(0, linestyle=&quot;--&quot;, color=&quot;black&quot;)
+    plt.xlabel(&quot;Δ mean(|SHAP|) = Fan − Judge&quot;)
+    plt.title(title, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# ============================================================
+# Plot 3) Side-by-side dependence compare
+# Fix: line connects last point by using discrete-mean for discrete x
+# ============================================================
+def _mean_by_unique_x(x, y, min_count=1):
+    &quot;&quot;&quot;For discrete x: return sorted unique x and mean y for each x.&quot;&quot;&quot;
+    x = np.asarray(x)
+    y = np.asarray(y)
+    df = pd.DataFrame({&quot;x&quot;: x, &quot;y&quot;: y})
+    g = df.groupby(&quot;x&quot;)[&quot;y&quot;].agg([&quot;mean&quot;, &quot;count&quot;]).reset_index()
+    g = g[g[&quot;count&quot;] &gt;= min_count].sort_values(&quot;x&quot;)
+    return g[&quot;x&quot;].to_numpy(), g[&quot;mean&quot;].to_numpy()
+
+
+def _binned_mean(x, y, n_bins=12, min_count=1):
+    &quot;&quot;&quot;For continuous x: return bin centers and mean y in each bin.&quot;&quot;&quot;
+    x = np.asarray(x)
+    y = np.asarray(y)
+
+    # guard: avoid all-NaN
+    if np.all(np.isnan(x)):
+        return np.array([]), np.array([])
+
+    bins = np.linspace(np.nanmin(x), np.nanmax(x), n_bins + 1)
+    # right=True so max value falls into the last bin
+    inds = np.digitize(x, bins, right=True) - 1
+
+    centers, means = [], []
+    for b in range(n_bins):
+        mask = inds == b
+        if mask.sum() &gt;= min_count:
+            centers.append(np.nanmean(x[mask]))
+            means.append(np.nanmean(y[mask]))
+
+    centers = np.array(centers)
+    means = np.array(means)
+
+    # ensure sorted so line connects in order
+    if len(centers) &gt; 1:
+        order = np.argsort(centers)
+        centers = centers[order]
+        means = means[order]
+    return centers, means
+
+
+def plot_shap_dependence_compare(feature, X_fan, shap_fan,
+                                 X_judge, shap_judge,
+                                 title=&quot;Dependence Compare&quot;, n_bins=12):
+
+    fan_color = plt.cm.Spectral(0.75)
+    judge_color = plt.cm.Spectral(0.25)
+
+    x_f = X_fan[feature].values
+    y_f = shap_fan[:, feature].values
+    x_j = X_judge[feature].values
+    y_j = shap_judge[:, feature].values
+
+    # if x is discrete (few unique values), compute mean per value so last point connects
+    uniq_f = np.unique(x_f[~np.isnan(x_f)])
+    uniq_j = np.unique(x_j[~np.isnan(x_j)])
+
+    if len(uniq_f) &lt;= n_bins:
+        cx_f, my_f = _mean_by_unique_x(x_f, y_f, min_count=1)
+    else:
+        cx_f, my_f = _binned_mean(x_f, y_f, n_bins=n_bins, min_count=1)
+
+    if len(uniq_j) &lt;= n_bins:
+        cx_j, my_j = _mean_by_unique_x(x_j, y_j, min_count=1)
+    else:
+        cx_j, my_j = _binned_mean(x_j, y_j, n_bins=n_bins, min_count=1)
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
+
+    axes[0].scatter(x_f, y_f, alpha=0.35, color=fan_color)
+    if len(cx_f) &gt; 1:
+        axes[0].plot(cx_f, my_f, linewidth=2, color=fan_color)
+    axes[0].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[0].set_title(&quot;Fan&quot;, fontweight=&quot;bold&quot;)
+    axes[0].set_xlabel(feature)
+    axes[0].set_ylabel(&quot;SHAP value&quot;)
+
+    axes[1].scatter(x_j, y_j, alpha=0.35, color=judge_color)
+    if len(cx_j) &gt; 1:
+        axes[1].plot(cx_j, my_j, linewidth=2, color=judge_color)
+    axes[1].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[1].set_title(&quot;Judge&quot;, fontweight=&quot;bold&quot;)
+    axes[1].set_xlabel(feature)
+
+    fig.suptitle(f&quot;{title}: {feature}&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 4) Main
+# =========================
+def main():
+    FAN_X_PATH   = &quot;fan_X_shap_ready.csv&quot;
+    FAN_Y_PATH   = &quot;fan_y_shap_ready.csv&quot;
+    JUDGE_X_PATH = &quot;judge_X_shap_ready.csv&quot;
+    JUDGE_Y_PATH = &quot;judge_y_shap_ready.csv&quot;
+
+    feature_for_dependence = &quot;week&quot;  # or age, etc.
+
+    X_fan, y_fan = load_Xy(FAN_X_PATH, FAN_Y_PATH)
+    X_jud, y_jud = load_Xy(JUDGE_X_PATH, JUDGE_Y_PATH)
+
+    all_cols = sorted(set(X_fan.columns).union(set(X_jud.columns)))
+    X_fan = X_fan.reindex(columns=all_cols, fill_value=0.0)
+    X_jud = X_jud.reindex(columns=all_cols, fill_value=0.0)
+
+    model_f, Xf_tr, Xf_te, *_ = train_xgb_regressor(X_fan, y_fan)
+    model_j, Xj_tr, Xj_te, *_ = train_xgb_regressor(X_jud, y_jud)
+
+    shap_f = get_shap_values(model_f, Xf_tr, Xf_te)
+    shap_j = get_shap_values(model_j, Xj_tr, Xj_te)
+
+    imp_f = mean_abs_shap(shap_f, Xf_te.columns)
+    imp_j = mean_abs_shap(shap_j, Xj_te.columns)
+
+    plot_shap_rank_correlation(
+        imp_f, imp_j,
+        top_n=35,
+        n_label=10,
+        title=&quot;Feature Importance Agreement (Fan vs Judge)&quot;
+    )
+
+    plot_shap_importance_difference(
+        imp_f, imp_j,
+        top_n=30,
+        title=&quot;Which Factors Matter More to Fans vs Judges?&quot;
+    )
+
+    plot_shap_dependence_compare(
+        feature_for_dependence,
+        Xf_te, shap_f,
+        Xj_te, shap_j,
+        title=&quot;Mechanism Difference&quot;,
+        n_bins=12
+    )
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre></details><details><summary>Code cell 4</summary><pre># %matplotlib inline  # ✅ Jupyter 建议打开（如果你在 notebook 里）
+
+import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score, mean_squared_error
+from scipy.stats import spearmanr
+
+import shap
+import xgboost as xgb
+
+warnings.filterwarnings(&quot;ignore&quot;)
+plt.rcParams[&quot;figure.dpi&quot;] = 160
+
+
+# =========================
+# 1) Load X/y
+# =========================
+def load_Xy(X_path, y_path):
+    X = pd.read_csv(X_path)
+    y_df = pd.read_csv(y_path)
+    y = y_df.iloc[:, 0] if y_df.shape[1] &gt;= 1 else y_df
+
+    X = X.replace([np.inf, -np.inf], np.nan)
+    X = X.fillna(X.mean(numeric_only=True)).fillna(0.0).astype(float)
+
+    y = pd.to_numeric(y, errors=&quot;coerce&quot;).astype(float)
+    mask = y.notna()
+    return X.loc[mask].reset_index(drop=True), y.loc[mask].reset_index(drop=True)
+
+
+# =========================
+# 2) Train XGBoost
+# =========================
+def train_xgb_regressor(X, y, random_state=42):
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=random_state
+    )
+
+    model = xgb.XGBRegressor(
+        n_estimators=250,
+        learning_rate=0.05,
+        max_depth=4,
+        subsample=0.85,
+        colsample_bytree=0.85,
+        random_state=random_state
+    )
+
+    model.fit(X_train, y_train)
+    pred = model.predict(X_test)
+    r2 = r2_score(y_test, pred)
+    rmse = float(np.sqrt(mean_squared_error(y_test, pred)))
+    return model, X_train, X_test, y_train, y_test, r2, rmse
+
+
+# =========================
+# 3) SHAP helpers
+# =========================
+def get_shap_values(model, X_background, X_eval):
+    explainer = shap.Explainer(model, X_background)
+    return explainer(X_eval)
+
+
+def mean_abs_shap(shap_values, feature_names):
+    vals = np.abs(shap_values.values).mean(axis=0)
+    return pd.Series(vals, index=feature_names)
+
+
+# ============================================================
+# Plot 1) Rank correlation scatter (fix overlap + return table)
+# ============================================================
+def plot_shap_rank_correlation(
+    imp_fan, imp_judge, top_n=35, n_label=10,
+    title=&quot;Feature Importance Agreement (Fan vs Judge)&quot;
+):
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n).copy()
+
+    df[&quot;rank_fan&quot;] = df[&quot;fan&quot;].rank(ascending=False, method=&quot;average&quot;)
+    df[&quot;rank_judge&quot;] = df[&quot;judge&quot;].rank(ascending=False, method=&quot;average&quot;)
+    df[&quot;gap&quot;] = df[&quot;rank_fan&quot;] - df[&quot;rank_judge&quot;]
+    df[&quot;abs_gap&quot;] = df[&quot;gap&quot;].abs()
+
+    rho, p = spearmanr(df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;])
+
+    df_big = (
+        df.sort_values(&quot;abs_gap&quot;, ascending=False)
+          .head(n_label)
+          .loc[:, [&quot;rank_fan&quot;, &quot;rank_judge&quot;, &quot;gap&quot;]]
+          .rename(columns={&quot;rank_fan&quot;: &quot;Fan&quot;, &quot;rank_judge&quot;: &quot;Judge&quot;, &quot;gap&quot;: &quot;Gap&quot;})
+    )
+
+    fig, ax = plt.subplots(figsize=(8.2, 6))
+
+    sc = ax.scatter(
+        df[&quot;rank_fan&quot;], df[&quot;rank_judge&quot;],
+        c=df[&quot;gap&quot;],
+        cmap=&quot;coolwarm&quot;,
+        alpha=0.85
+    )
+
+    mn = min(df[&quot;rank_fan&quot;].min(), df[&quot;rank_judge&quot;].min())
+    mx = max(df[&quot;rank_fan&quot;].max(), df[&quot;rank_judge&quot;].max())
+    ax.plot([mn, mx], [mn, mx], linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+
+    ax.invert_xaxis()
+    ax.invert_yaxis()
+    ax.set_xlabel(&quot;Fan feature rank (1 = most important)&quot;)
+    ax.set_ylabel(&quot;Judge feature rank (1 = most important)&quot;)
+    ax.set_title(f&quot;{title}\nSpearman ρ = {rho:.3f} (p = {p:.3g})&quot;,
+                 fontweight=&quot;bold&quot;)
+
+    # 标注（保持你原来的方向：朝右）
+    for feat in df_big.index:
+        ax.annotate(
+            feat,
+            (df.loc[feat, &quot;rank_fan&quot;], df.loc[feat, &quot;rank_judge&quot;]),
+            textcoords=&quot;offset points&quot;,
+            xytext=(6, 5),
+            ha=&quot;left&quot;,
+            fontsize=9
+        )
+
+    # ✅ 关键修改：把 colorbar 明显往右移
+    cbar = fig.colorbar(sc, ax=ax, pad=0.22)
+    cbar.set_label(&quot;Rank gap (Fan − Judge)&quot;)
+
+    plt.tight_layout()
+    plt.show()
+
+    return df_big
+
+
+
+# ============================================================
+# Plot 2) Importance difference bar (Spectral)
+# ============================================================
+def plot_shap_importance_difference(imp_fan, imp_judge, top_n=30,
+                                   title=&quot;Which Factors Matter More to Fans vs Judges?&quot;):
+    df = pd.DataFrame({&quot;fan&quot;: imp_fan, &quot;judge&quot;: imp_judge}).fillna(0.0)
+    df[&quot;delta&quot;] = df[&quot;fan&quot;] - df[&quot;judge&quot;]
+    df[&quot;max_imp&quot;] = df[[&quot;fan&quot;, &quot;judge&quot;]].max(axis=1)
+    df = df.sort_values(&quot;max_imp&quot;, ascending=False).head(top_n)
+    df = df.sort_values(&quot;delta&quot;)
+
+    norm = plt.Normalize(df[&quot;delta&quot;].min(), df[&quot;delta&quot;].max())
+    colors = plt.cm.Spectral(norm(df[&quot;delta&quot;].values))
+
+    plt.figure(figsize=(8, 7))
+    plt.barh(df.index, df[&quot;delta&quot;], color=colors)
+    plt.axvline(0, linestyle=&quot;--&quot;, color=&quot;black&quot;)
+    plt.xlabel(&quot;Δ mean(|SHAP|) = Fan − Judge&quot;)
+    plt.title(title, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# ============================================================
+# Plot 3) Side-by-side dependence compare (fix last point line)
+# ============================================================
+def _binned_mean(x, y, n_bins=12):
+    x = np.asarray(x)
+    y = np.asarray(y)
+
+    if len(x) == 0:
+        return np.array([]), np.array([])
+
+    bins = np.linspace(np.nanmin(x), np.nanmax(x), n_bins + 1)
+    inds = np.digitize(x, bins) - 1
+
+    centers, means = [], []
+    for b in range(n_bins):
+        mask = inds == b
+        if mask.sum() &gt;= 3:
+            centers.append(np.nanmean(x[mask]))
+            means.append(np.nanmean(y[mask]))
+
+    if len(centers) == 0:
+        return np.array([]), np.array([])
+
+    centers = np.array(centers)
+    means = np.array(means)
+
+    # ✅ 关键：按 x 从小到大排序，保证折线不会“跳”或漏最后点
+    order = np.argsort(centers)
+    return centers[order], means[order]
+
+
+def plot_shap_dependence_compare(feature, X_fan, shap_fan,
+                                 X_judge, shap_judge,
+                                 title=&quot;Mechanism Difference&quot;, n_bins=12):
+
+    fan_color = plt.cm.Spectral(0.75)
+    judge_color = plt.cm.Spectral(0.25)
+
+    x_f = X_fan[feature].values
+    y_f = shap_fan[:, feature].values
+    x_j = X_judge[feature].values
+    y_j = shap_judge[:, feature].values
+
+    cx_f, my_f = _binned_mean(x_f, y_f, n_bins)
+    cx_j, my_j = _binned_mean(x_j, y_j, n_bins)
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
+
+    axes[0].scatter(x_f, y_f, alpha=0.35, color=fan_color)
+    if len(cx_f) &gt;= 2:  # ✅ 至少两个点再画线
+        axes[0].plot(cx_f, my_f, linewidth=2, color=fan_color)
+    axes[0].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[0].set_title(&quot;Fan&quot;, fontweight=&quot;bold&quot;)
+    axes[0].set_xlabel(feature)
+    axes[0].set_ylabel(&quot;SHAP value&quot;)
+
+    axes[1].scatter(x_j, y_j, alpha=0.35, color=judge_color)
+    if len(cx_j) &gt;= 2:
+        axes[1].plot(cx_j, my_j, linewidth=2, color=judge_color)
+    axes[1].axhline(0, linestyle=&quot;--&quot;, color=&quot;gray&quot;)
+    axes[1].set_title(&quot;Judge&quot;, fontweight=&quot;bold&quot;)
+    axes[1].set_xlabel(feature)
+
+    fig.suptitle(f&quot;{title}: {feature}&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# 4) Main
+# =========================
+def main():
+    FAN_X_PATH   = &quot;fan_X_shap_ready.csv&quot;
+    FAN_Y_PATH   = &quot;fan_y_shap_ready.csv&quot;
+    JUDGE_X_PATH = &quot;judge_X_shap_ready.csv&quot;
+    JUDGE_Y_PATH = &quot;judge_y_shap_ready.csv&quot;
+
+    feature_for_dependence = &quot;week&quot;  # or age, etc.
+
+    X_fan, y_fan = load_Xy(FAN_X_PATH, FAN_Y_PATH)
+    X_jud, y_jud = load_Xy(JUDGE_X_PATH, JUDGE_Y_PATH)
+
+    # align feature spaces
+    all_cols = sorted(set(X_fan.columns).union(set(X_jud.columns)))
+    X_fan = X_fan.reindex(columns=all_cols, fill_value=0.0)
+    X_jud = X_jud.reindex(columns=all_cols, fill_value=0.0)
+
+    model_f, Xf_tr, Xf_te, *_ = train_xgb_regressor(X_fan, y_fan)
+    model_j, Xj_tr, Xj_te, *_ = train_xgb_regressor(X_jud, y_jud)
+
+    shap_f = get_shap_values(model_f, Xf_tr, Xf_te)
+    shap_j = get_shap_values(model_j, Xj_tr, Xj_te)
+
+    imp_f = mean_abs_shap(shap_f, Xf_te.columns)
+    imp_j = mean_abs_shap(shap_j, Xj_te.columns)
+
+    # ---- Plot 1 + return table ----
+    df_gap = plot_shap_rank_correlation(
+        imp_f, imp_j,
+        top_n=35,
+        n_label=10,
+        title=&quot;Feature Importance Agreement (Fan vs Judge)&quot;
+    )
+
+    # ✅ 单独输出表格（不作为图片）
+    print(&quot;\nLargest rank gaps (table):&quot;)
+    try:
+        from IPython.display import display
+        display(df_gap)
+    except Exception:
+        print(df_gap)
+
+    # ---- Plot 2 ----
+    plot_shap_importance_difference(
+        imp_f, imp_j,
+        top_n=30,
+        title=&quot;Which Factors Matter More to Fans vs Judges?&quot;
+    )
+
+    # ---- Plot 3 ----
+    plot_shap_dependence_compare(
+        feature_for_dependence,
+        Xf_te, shap_f,
+        Xj_te, shap_j,
+        title=&quot;Mechanism Difference&quot;,
+        n_bins=12
+    )
+
+
+if __name__ == &quot;__main__&quot;:
+    main()
+</pre></details><details><summary>Code cell 5</summary><pre># If you are in Jupyter/Notebook, keep this:
+%matplotlib inline
+
+import warnings
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import r2_score, mean_squared_error
+
+import shap
+import xgboost as xgb
+
+warnings.filterwarnings(&quot;ignore&quot;)
+plt.rcParams[&quot;figure.dpi&quot;] = 160
+
+
+# =========================
+# Plot helpers (COLOR = reference scheme)
+# =========================
+def plot_shap_bar(shap_values, X_eval, title=&quot;Target&quot;, top_k=15, figsize=(7, 5)):
+    mean_abs = np.abs(shap_values.values).mean(axis=0)
+    idx = np.argsort(mean_abs)[::-1][:top_k]
+    feats = X_eval.columns[idx]
+    colors = plt.cm.Spectral(np.linspace(0, 1, len(feats)))
+
+    plt.figure(figsize=figsize)
+    plt.barh(
+        range(len(feats)),
+        mean_abs[idx][::-1],
+        color=colors[::-1],
+        alpha=0.85
+    )
+    plt.yticks(range(len(feats)), feats[::-1])
+    plt.xlabel(&quot;Mean |SHAP value|&quot;)
+    plt.title(f&quot;SHAP importance ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_shap_beeswarm(shap_values, X_eval, title=&quot;Target&quot;, top_k=15, figsize=(7, 6)):
+    plt.figure(figsize=figsize)
+    shap.summary_plot(
+        shap_values,
+        X_eval,
+        max_display=top_k,
+        show=False,
+        cmap=&quot;coolwarm&quot;,
+        color_bar=True,
+        plot_size=None
+    )
+    plt.title(f&quot;SHAP distribution ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.ylabel(&quot;&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_shap_top_feature_share(shap_values, X_eval, title=&quot;Target&quot;, top_k=10, figsize=(6.5, 6)):
+    mean_abs = np.abs(shap_values.values).mean(axis=0)
+    s = pd.Series(mean_abs, index=X_eval.columns).sort_values(ascending=False)
+    top = s.head(top_k)
+
+    colors = plt.cm.Spectral(np.linspace(0.1, 0.9, len(top)))
+
+    plt.figure(figsize=figsize)
+    wedges, *_ = plt.pie(
+        top.values,
+        labels=None,
+        autopct=&quot;%1.1f%%&quot;,
+        startangle=45,
+        pctdistance=0.82,
+        colors=colors,
+        wedgeprops=dict(width=0.38, edgecolor=&quot;w&quot;)
+    )
+    plt.text(0, 0, &quot;Impact\nshare&quot;, ha=&quot;center&quot;, va=&quot;center&quot;,
+             fontsize=12, fontweight=&quot;bold&quot;)
+    plt.title(f&quot;Top feature share ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.legend(
+        wedges, top.index.tolist(),
+        title=&quot;Features&quot;,
+        loc=&quot;center left&quot;,
+        bbox_to_anchor=(1.02, 0.5),
+        frameon=False
+    )
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_shap_waterfall(shap_values, title=&quot;Target&quot;, max_display=12, figsize=(8, 6)):
+    idx = int(np.argmax(np.abs(shap_values.values).sum(axis=1)))
+
+    plt.figure(figsize=figsize)
+    shap.plots.waterfall(
+        shap_values[idx],
+        max_display=max_display,
+        show=False
+    )
+    plt.title(f&quot;Waterfall ({title})&quot;, fontsize=14, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+def plot_shap_dependence(shap_values, X_eval, feature=None, title=&quot;Target&quot;, figsize=(6, 5)):
+    if feature is None:
+        mean_abs = np.abs(shap_values.values).mean(axis=0)
+        feature = X_eval.columns[int(np.argmax(mean_abs))]
+
+    plt.figure(figsize=figsize)
+    shap.plots.scatter(
+        shap_values[:, feature],
+        color=shap_values,
+        show=False
+    )
+    plt.title(f&quot;Dependence: {feature} ({title})&quot;, fontsize=13, fontweight=&quot;bold&quot;)
+    plt.tight_layout()
+    plt.show()
+
+
+# =========================
+# Main pipeline: within-week y + fan_long features + SHAP plots
+# =========================
+COMBINED_PATH = &quot;derive_final_filled.csv&quot;
+FAN_LONG_PATH = &quot;dwts_fan_long_for_regression.csv&quot;
+
+# ---- Load combined &amp; build y ----
+df = pd.read_csv(COMBINED_PATH)
+df[&quot;rule_used&quot;] = df[&quot;rule_used&quot;].astype(str).str.lower()
+
+grp = df.groupby([&quot;season&quot;, &quot;week&quot;])
+df[&quot;n_in_week&quot;] = grp[&quot;contestant&quot;].transform(&quot;nunique&quot;)
+
+# percent weeks: bigger combined_percent =&gt; better =&gt; smaller rank
+df[&quot;r_from_percent&quot;] = grp[&quot;combined_percent&quot;].rank(method=&quot;average&quot;, ascending=False)
+
+# rank weeks: already rank (smaller better)
+df[&quot;r_from_rank&quot;] = pd.to_numeric(df[&quot;combined_rank&quot;], errors=&quot;coerce&quot;)
+
+df[&quot;r_within_week&quot;] = np.where(df[&quot;rule_used&quot;].eq(&quot;rank&quot;), df[&quot;r_from_rank&quot;], df[&quot;r_from_percent&quot;])
+df[&quot;r_within_week&quot;] = pd.to_numeric(df[&quot;r_within_week&quot;], errors=&quot;coerce&quot;)
+
+df[&quot;y_within_week_pct&quot;] = np.where(
+    df[&quot;n_in_week&quot;] &gt; 1,
+    1.0 - (df[&quot;r_within_week&quot;] - 1.0) / (df[&quot;n_in_week&quot;] - 1.0),
+    np.nan
+)
+
+y = pd.to_numeric(df[&quot;y_within_week_pct&quot;], errors=&quot;coerce&quot;).astype(float)
+
+print(&quot;y_within_week_pct summary:&quot;)
+print(y.describe())
+
+# ---- Load fan_long &amp; merge features ----
+fan = pd.read_csv(FAN_LONG_PATH)
+
+# standardize contestant strings to improve merge
+df[&quot;contestant&quot;] = df[&quot;contestant&quot;].astype(str).str.strip()
+fan[&quot;contestant&quot;] = fan[&quot;contestant&quot;].astype(str).str.strip()
+
+feat_cols = [
+    &quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;,
+    &quot;ballroom_partner&quot;,
+    &quot;celebrity_industry&quot;,
+    &quot;celebrity_homestate&quot;,
+    &quot;celebrity_homecountry_region&quot;,
+    &quot;celebrity_age_during_season&quot;
+]
+feat_cols = [c for c in feat_cols if c in fan.columns]
+fan_feat = fan[feat_cols].drop_duplicates(subset=[&quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;])
+
+df2 = df.merge(fan_feat, on=[&quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;], how=&quot;left&quot;)
+
+merge_rate = df2[&quot;celebrity_age_during_season&quot;].notna().mean() if &quot;celebrity_age_during_season&quot; in df2.columns else np.nan
+print(f&quot;Merge fill rate (age not-null): {merge_rate:.3f}&quot;)
+
+# ---- Build X ----
+drop_cols = [
+    &quot;contestant&quot;,
+    &quot;y_within_week_pct&quot;, &quot;n_in_week&quot;, &quot;r_from_percent&quot;, &quot;r_from_rank&quot;, &quot;r_within_week&quot;,
+    &quot;est_fan_vote_share&quot;, &quot;certainty_std&quot;, &quot;ci_lower&quot;, &quot;ci_upper&quot;, &quot;sim_success_rate&quot;,
+    &quot;actual_eliminated&quot;, &quot;is_final_week&quot;, &quot;source&quot;,
+    &quot;rule_used&quot;,
+    &quot;vote_rank&quot;, &quot;judge_rank&quot;, &quot;judge_percent&quot;,
+    &quot;combined_rank&quot;, &quot;combined_percent&quot;,
+    &quot;season&quot;, &quot;week&quot;
+]
+X = df2.drop(columns=[c for c in drop_cols if c in df2.columns], errors=&quot;ignore&quot;).copy()
+
+cat_cols = [&quot;ballroom_partner&quot;, &quot;celebrity_industry&quot;, &quot;celebrity_homestate&quot;, &quot;celebrity_homecountry_region&quot;]
+valid_cat = [c for c in cat_cols if c in X.columns and X[c].nunique(dropna=True) &gt; 1]
+if valid_cat:
+    X = pd.get_dummies(X, columns=valid_cat, drop_first=True)
+
+X = X.replace([np.inf, -np.inf], np.nan)
+X = X.apply(pd.to_numeric, errors=&quot;coerce&quot;)
+X = X.fillna(X.mean(numeric_only=True)).fillna(0.0).astype(float)
+
+mask = y.notna()
+X = X.loc[mask].reset_index(drop=True)
+y2 = y.loc[mask].reset_index(drop=True)
+
+print(&quot;X shape:&quot;, X.shape, &quot;y shape:&quot;, y2.shape)
+
+# ---- Train XGB ----
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y2, test_size=0.2, random_state=42
+)
+
+model = xgb.XGBRegressor(
+    n_estimators=250,
+    learning_rate=0.05,
+    max_depth=4,
+    subsample=0.85,
+    colsample_bytree=0.85,
+    random_state=42
+)
+
+model.fit(X_train, y_train)
+pred = model.predict(X_test)
+r2 = r2_score(y_test, pred)
+rmse = float(np.sqrt(mean_squared_error(y_test, pred)))
+print(f&quot;[Within-week percentile] R2={r2:.4f}, RMSE={rmse:.4f}, X_test={X_test.shape}&quot;)
+
+# ---- SHAP ----
+explainer = shap.Explainer(model, X_train)
+shap_values = explainer(X_test)
+
+# ---- Plots (FORCE SHOW one-by-one) ----
+plot_shap_top_feature_share(shap_values, X_test, title=&quot;Within-week Percentile&quot;, top_k=10, figsize=(6.5, 6))
+plot_shap_bar(shap_values, X_test, title=&quot;Within-week Percentile&quot;, top_k=15, figsize=(7, 5))
+plot_shap_beeswarm(shap_values, X_test, title=&quot;Within-week Percentile&quot;, top_k=15, figsize=(7, 6))
+plot_shap_waterfall(shap_values, title=&quot;Within-week Percentile&quot;, max_display=12, figsize=(8, 6))
+plot_shap_dependence(shap_values, X_test, feature=None, title=&quot;Within-week Percentile&quot;, figsize=(6, 5))
+</pre></details></html>

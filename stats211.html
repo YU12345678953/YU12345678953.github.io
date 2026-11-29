@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beyond the point estimate — STAT211</title>
+<style>
+    :root {
+        --paper: #f8f5f0;
+        --ink: #202735;
+        --accent: #b95036;
+        --muted: #787771
+    }
+
+    * {
+        box-sizing: border-box
+    }
+
+    html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 110px
+    }
+
+    body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: Arial, Helvetica, sans-serif
+    }
+
+    a {
+        color: inherit;
+        text-decoration: none
+    }
+
+    header {
+        position: sticky;
+        top: 16px;
+        z-index: 10;
+        max-width: 1216px;
+        margin: 20px auto;
+        background: #faf8f4ed;
+        border: 1px solid #e8e3da;
+        border-radius: 18px;
+        padding: 18px 26px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        backdrop-filter: blur(15px);
+        box-shadow: 0 4px 12px #30271904
+    }
+
+    .brand {
+        font-size: 18px;
+        font-weight: 800
+    }
+
+    .brand span {
+        color: var(--accent)
+    }
+
+    nav {
+        display: flex;
+        gap: 25px;
+        font-size: 14px;
+        font-weight: 600
+    }
+
+    .contact-link {
+        background: var(--accent);
+        color: white;
+        border-radius: 30px;
+        padding: 13px 22px;
+        font-size: 14px
+    }
+
+    main {
+        max-width: 1160px;
+        margin: auto;
+        padding: 0 22px
+    }
+
+    .hero {
+        padding: 90px 0 86px;
+        display: grid;
+        grid-template-columns: 1fr 280px;
+        gap: 80px;
+        align-items: center
+    }
+
+    .eyebrow {
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        font-size: 12px;
+        color: var(--accent);
+        font-weight: 700
+    }
+
+    h1 {
+        font-size: clamp(48px, 6vw, 80px);
+        letter-spacing: -4px;
+        line-height: 1.06;
+        margin: 24px 0
+    }
+
+    h1 span {
+        color: var(--accent)
+    }
+
+    .intro {
+        color: var(--muted);
+        font-size: 17px;
+        line-height: 1.8;
+        max-width: 540px
+    }
+
+    .hero-links {
+        display: flex;
+        gap: 28px;
+        margin-top: 30px;
+        font-weight: 700;
+        font-size: 14px
+    }
+
+    .hero-links a {
+        border-bottom: 1px solid var(--accent);
+        padding-bottom: 7px
+    }
+
+    .portrait {
+        height: 300px;
+        border-radius: 140px 140px 22px 22px;
+        background: #eae6dd;
+        display: grid;
+        place-content: center;
+        text-align: center;
+        color: #939087;
+        font-size: 14px;
+        gap: 15px
+    }
+
+    .portrait svg {
+        margin: auto;
+        width: 65px;
+        stroke: #b5b0a6;
+        fill: none;
+        stroke-width: 1
+    }
+
+    section {
+        padding: 48px 0 34px;
+        border-top: 1px solid #e4dfd5
+    }
+
+    .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 27px
+    }
+
+    h2 {
+        font-size: 32px;
+        letter-spacing: -1px;
+        margin: 0
+    }
+
+    .section-head p {
+        font-size: 14px;
+        color: var(--muted)
+    }
+
+    .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 26px
+    }
+
+    .card {
+        background: #fff;
+        border-radius: 15px;
+        overflow: hidden;
+        min-height: 330px
+    }
+
+    .cover {
+        height: 175px;
+        background: #ece9e2;
+        display: grid;
+        place-items: center;
+        color: #a6a196;
+        font-size: 12px;
+        letter-spacing: 2px;
+        text-transform: uppercase
+    }
+
+    .card:nth-child(2) .cover {
+        background: #e8e9e5
+    }
+
+    .card:nth-child(3) .cover {
+        background: #eee5dd
+    }
+
+    .card-body {
+        padding: 25px
+    }
+
+    .card h3 {
+        font-size: 20px;
+        margin: 0 0 15px
+    }
+
+    .line {
+        height: 7px;
+        background: #efede8;
+        border-radius: 9px;
+        margin: 10px 0;
+        width: 90%
+    }
+
+    .line.short {
+        width: 60%
+    }
+
+    .tag {
+        display: inline-block;
+        font-size: 11px;
+        color: #9b604f;
+        background: #f9efeb;
+        padding: 5px 7px;
+        margin-top: 16px;
+        letter-spacing: .6px
+    }
+
+    .about {
+        display: grid;
+        grid-template-columns: 1fr 2fr;
+        gap: 80px;
+        padding: 60px 0
+    }
+
+    .about p {
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.9;
+        font-size: 17px
+    }
+
+    .contact {
+        padding: 70px 0 80px
+    }
+
+    .contact h2 {
+        font-size: 48px;
+        margin-bottom: 20px
+    }
+
+    .contact p {
+        color: var(--muted)
+    }
+
+    footer {
+        display: flex;
+        justify-content: space-between;
+        padding: 26px 0;
+        border-top: 1px solid #e4dfd5;
+        color: var(--muted);
+        font-size: 12px
+    }
+
+    a:hover {
+        color: var(--accent)
+    }
+
+    .contact-link:hover {
+        color: white;
+        background: #a3422c
+    }
+
+    @media(max-width:800px) {
+        header {
+            margin: 12px;
+            top: 8px;
+            padding: 16px
+        }
+
+        nav {
+            gap: 12px;
+            flex-wrap: wrap;
+            justify-content: center;
+            font-size: 12px
+        }
+
+        .contact-link {
+            display: none
+        }
+
+        .brand {
+            margin-right: 18px;
+            white-space: nowrap
+        }
+
+        .hero {
+            grid-template-columns: 1fr;
+            gap: 30px;
+            padding: 55px 0
+        }
+
+        .portrait {
+            display: none
+        }
+
+        h1 {
+            letter-spacing: -2px
+        }
+
+        .grid {
+            grid-template-columns: 1fr 1fr
+        }
+
+        .about {
+            gap: 30px
+        }
+
+        .section-head {
+            display: block
+        }
+
+        .contact h2 {
+            font-size: 36px
+        }
+    }
+
+    @media(max-width:520px) {
+        .grid {
+            grid-template-columns: 1fr
+        }
+
+        .about {
+            grid-template-columns: 1fr
+        }
+
+        nav {
+            gap: 10px
+        }
+
+        h2 {
+            font-size: 28px
+        }
+    }
+
+    @media(prefers-reduced-motion:reduce) {
+        html {
+            scroll-behavior: auto
+        }
+    }
+
+    h1 {
+        font-size: clamp(44px, 7vw, 78px);
+        letter-spacing: -3px
+    }
+
+    .lede {
+        font-size: 20px;
+        color: #686861;
+        max-width: 800px;
+        line-height: 1.8
+    }
+
+    p {
+        line-height: 1.8
+    }
+
+    .links {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap
+    }
+
+    .links a,
+    select {
+        background: white;
+        padding: 12px 16px;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        color: #202735;
+        font: inherit
+    }
+
+    .panel {
+        background: white;
+        border-radius: 18px;
+        padding: 30px;
+        margin: 25px 0
+    }
+
+    .controls {
+        display: flex;
+        gap: 25px;
+        flex-wrap: wrap
+    }
+
+    .controls label {
+        display: flex;
+        flex-direction: column;
+        gap: 10px
+    }
+
+    .metrics {
+        display: flex;
+        gap: 60px;
+        margin: 30px 0;
+        flex-wrap: wrap
+    }
+
+    .metrics strong {
+        display: block;
+        font-size: 42px;
+        color: #b95036
+    }
+
+    .metrics span {
+        font-size: 14px;
+        color: #777
+    }
+
+    svg {
+        width: 100%;
+        height: auto
+    }
+
+    pre {
+        overflow: auto;
+        background: #152d3b;
+        color: #deebe7;
+        padding: 24px;
+        font-size: 14px;
+        line-height: 1.7
+    }
+
+    details {
+        margin: 15px 0
+    }
+
+    summary {
+        cursor: pointer
+    }
+
+    iframe {
+        width: 100%;
+        height: 750px;
+        border: 1px solid #ddd;
+        border-radius: 12px
+    }
+
+    .note {
+        font-size: 14px;
+        color: #777
+    }
+
+    @media(max-width:600px) {
+        .panel {
+            padding: 18px
+        }
+
+        .metrics {
+            gap: 25px
+        }
+
+        iframe {
+            height: 450px
+        }
+    }
+
+    h1 {
+        font-size: clamp(28px, 3.2vw, 40px);
+        line-height: 1.25;
+        letter-spacing: -1px;
+        max-width: 1000px
+    }
+</style><link rel="stylesheet" href="compact.css">
+<main style="padding-top:40px"><a href="index.html#projects">Back to Projects</a>
+    <p class="eyebrow" style="margin-top:50px">May 2025 · STAT211 Final Project</p>
+    <h1>Estimating S&amp;P 500 Tail Risk with Bayesian Inference, Gibbs Sampling, and Distributions of Uncertainty</h1>
+    <p>Yu Dong · Ruoxi Piao · Yuxuan Zhou</p><img src="stats211-assets/cover.png"
+        alt="S&P market graphic with price charts"
+        style="width:100%;max-height:440px;object-fit:cover;border-radius:18px;margin:25px 0">
+    <div class="links"><a href="#report">Read report</a><a href="#notebook">Explore code</a><a
+            href="stats211-assets/STATS 211 Final Project (1).ipynb" download>Download Notebook</a><a
+            href="stats211-assets/S&P_adj_close.csv" download>Download data</a></div>
+    <section>
+        <h2>Discription</h2>
+        <p>This project models daily S&P 500 log returns as normally distributed with unknown mean and precision. A
+            Gibbs sampler generates parameter draws, which are transformed into Value-at-Risk (VaR) and Expected
+            Shortfall (ES) estimates. Two prior settings expose how modeling assumptions affect the result.</p>
+        <div class="grid">
+            <div>
+                <h3>Prepare the market data</h3>
+                <p>Convert adjusted closing prices into daily log returns. The supplied series spans 2021-12-31 to
+                    2024-12-30 and yields 752 returns.</p>
+            </div>
+            <div>
+                <h3>Sample the uncertainty</h3>
+                <p>Run 10,000 Gibbs iterations for each prior setting and discard the first 1,000 draws as burn-in.</p>
+            </div>
+            <div>
+                <h3>Measure the tail</h3>
+                <p>Calculate risk over one-day and ten-day horizons, and summarize posterior means with 95% credible
+                    intervals.</p>
+            </div>
+        </div>
+    </section>
+    <section>
+        <h2>Explore the risk estimates</h2>
+        <p>Switch assumptions to compare the estimated loss threshold (VaR) and the average loss beyond that threshold
+            (ES).</p>
+        <div class="panel">
+            <div class="controls"><label>Prior setting<select id="prior">
+                        <option value="2">Set 2 · Weaker prior</option>
+                        <option value="1">Set 1 · Alternative prior</option>
+                    </select></label><label>Time horizon<select id="horizon">
+                        <option value="1">1 trading day</option>
+                        <option value="10">10 trading days</option>
+                    </select></label><label>Confidence level<select id="confidence">
+                        <option value="0.99">99%</option>
+                        <option value="0.95">95% · Added exploration</option>
+                    </select></label></div>
+            <div class="metrics" aria-live="polite">
+                <div><strong id="var"></strong><span>VaR · Mean loss in log-return units</span></div>
+                <div><strong id="es"></strong><span>ES · Mean loss in log-return units</span></div>
+            </div>
+            <h3>Distribution of VaR estimates</h3><svg id="chart" viewBox="0 0 800 300" role="img"
+                aria-label="Histogram of posterior VaR draws"></svg>
+            <p id="interval" aria-live="polite"></p>
+        </div>
+        <p class="note">Recomputed from the supplied data using the submitted Notebook’s sampling updates, with random
+            seed 211. Values are negated return-tail estimates × 100, not exact portfolio loss percentages. The original
+            analysis uses 99%; 95% is an added portfolio interaction. Historical coursework demonstration, not current
+            market estimates.</p>
+        <details>
+            <summary>View prior parameters and assumptions</summary>
+            <p>Set 1: μ₀ = 0, λ₀ = 1, α₀ = 2, β₀ = 1.<br>Set 2: μ₀ = 0, λ₀ = 0.001, α₀ = 0.01, β₀ = 0.01.<br>The horizon
+                transformation assumes independent, identically distributed normal log returns. This page reproduces the
+                submitted updates; it does not independently validate the model or its convergence.</p>
+        </details>
+    </section>
+    
+   
+    <section id="report">
+        <h2>Report</h2>
+        <p>Estimation of Value-at-Risk and Expected Shortfall Using Gibbs Sampling Method</p>
+        <p><a href="stats211-assets/STATS211_Final_Project.pdf">Open PDF report separately</a></p><iframe
+            title="STAT211 original report" src="stats211-assets/STATS211_Final_Project.pdf"></iframe>
+    </section>
+    <section>
+        <h2>Project presentation</h2>
+        <p><a href="stats211-assets/STATS 211 Final Project.pptx" download>Download presentation slides</a></p>
+    </section>
+    <footer><a href="index.html#projects">Back to Projects</a><a href="cs201.html">Earlier project: People, Indexed</a>
+    </footer>
+</main>
+<script>const results = { "1-1-0.95": { "var": 8.636051639138953, "es": 10.836858550290913, "ci": [8.071062248388076, 9.237302915886367], "hist": [2, 4, 5, 10, 16, 21, 49, 51, 93, 112, 181, 247, 270, 346, 446, 484, 547, 587, 593, 590, 642, 597, 517, 507, 426, 353, 319, 255, 184, 171, 115, 67, 75, 42, 33, 20, 7, 8, 4, 4], "edges": [7.621146854402124, 7.672385133010599, 7.723623411619074, 7.774861690227549, 7.826099968836025, 7.8773382474445, 7.928576526052975, 7.9798148046614505, 8.031053083269926, 8.0822913618784, 8.133529640486877, 8.184767919095352, 8.236006197703826, 8.287244476312303, 8.338482754920777, 8.389721033529252, 8.440959312137728, 8.492197590746203, 8.543435869354678, 8.594674147963154, 8.645912426571629, 8.697150705180103, 8.74838898378858, 8.799627262397054, 8.850865541005529, 8.902103819614005, 8.95334209822248, 9.004580376830955, 9.055818655439431, 9.107056934047906, 9.15829521265638, 9.209533491264857, 9.260771769873331, 9.312010048481808, 9.363248327090282, 9.414486605698757, 9.465724884307233, 9.516963162915708, 9.568201441524183, 9.61943972013266, 9.670677998741134] }, "1-1-0.99": { "var": 12.225388235523111, "es": 14.010150738317789, "ci": [11.518905087160853, 12.975046344517423], "hist": [2, 3, 7, 8, 22, 34, 45, 82, 94, 171, 215, 286, 302, 419, 481, 563, 575, 602, 597, 614, 626, 566, 468, 470, 386, 330, 254, 220, 154, 129, 83, 50, 59, 37, 19, 14, 7, 5, 0, 1], "edges": [10.979216434990198, 11.044519236605096, 11.109822038219994, 11.175124839834892, 11.24042764144979, 11.305730443064688, 11.371033244679586, 11.436336046294484, 11.501638847909382, 11.56694164952428, 11.632244451139176, 11.697547252754074, 11.762850054368972, 11.82815285598387, 11.893455657598768, 11.958758459213666, 12.024061260828564, 12.089364062443462, 12.15466686405836, 12.219969665673258, 12.285272467288156, 12.350575268903054, 12.415878070517952, 12.48118087213285, 12.546483673747748, 12.611786475362646, 12.677089276977544, 12.742392078592442, 12.80769488020734, 12.872997681822238, 12.938300483437136, 13.003603285052034, 13.068906086666932, 13.13420888828183, 13.199511689896728, 13.264814491511624, 13.330117293126522, 13.39542009474142, 13.460722896356318, 13.526025697971216, 13.591328499586114] }, "1-10-0.95": { "var": 27.123836228618035, "es": 34.083398758098056, "ci": [23.143736047319376, 31.174428840598434], "hist": [2, 2, 2, 4, 12, 14, 22, 39, 64, 69, 114, 180, 241, 305, 384, 497, 524, 619, 595, 631, 709, 651, 618, 557, 471, 442, 328, 255, 208, 136, 116, 70, 49, 24, 15, 14, 10, 3, 2, 2], "edges": [19.291846023320467, 19.67912654848235, 20.066407073644232, 20.453687598806116, 20.840968123968, 21.22824864912988, 21.615529174291765, 22.00280969945365, 22.39009022461553, 22.777370749777415, 23.164651274939295, 23.55193180010118, 23.939212325263064, 24.32649285042495, 24.71377337558683, 25.101053900748713, 25.488334425910594, 25.875614951072478, 26.262895476234362, 26.650176001396247, 27.037456526558127, 27.42473705172001, 27.812017576881892, 28.199298102043777, 28.58657862720566, 28.973859152367545, 29.361139677529426, 29.748420202691307, 30.13570072785319, 30.522981253015075, 30.91026177817696, 31.297542303338844, 31.684822828500725, 32.072103353662605, 32.45938387882449, 32.846664403986374, 33.23394492914826, 33.62122545431014, 34.00850597947202, 34.395786504633904, 34.78306702979579] }, "1-10-0.99": { "var": 38.474315162188454, "es": 44.118229753482275, "ci": [34.27419826742123, 42.73824046719377], "hist": [4, 1, 4, 8, 10, 16, 31, 44, 61, 80, 164, 187, 263, 308, 446, 499, 537, 623, 596, 645, 646, 614, 635, 525, 441, 389, 325, 256, 188, 155, 104, 77, 40, 28, 18, 11, 14, 2, 2, 3], "edges": [30.46452078752175, 30.865178665442812, 31.26583654336388, 31.66649442128494, 32.06715229920601, 32.46781017712707, 32.86846805504813, 33.269125932969196, 33.66978381089026, 34.07044168881133, 34.47109956673239, 34.871757444653454, 35.27241532257452, 35.67307320049558, 36.07373107841664, 36.47438895633771, 36.875046834258775, 37.27570471217984, 37.6763625901009, 38.07702046802196, 38.47767834594303, 38.878336223864096, 39.27899410178516, 39.67965197970622, 40.080309857627284, 40.48096773554835, 40.88162561346941, 41.28228349139048, 41.68294136931154, 42.083599247232605, 42.48425712515367, 42.88491500307473, 43.2855728809958, 43.686230758916864, 44.08688863683793, 44.48754651475899, 44.88820439268005, 45.288862270601115, 45.68952014852218, 46.09017802644325, 46.49083590436431] }, "2-1-0.95": { "var": 1.9783269310512979, "es": 2.4879663976459345, "ci": [1.8500349762489483, 2.1174957147761475], "hist": [2, 3, 2, 6, 14, 24, 44, 76, 132, 204, 279, 395, 526, 566, 686, 726, 807, 807, 673, 655, 549, 501, 388, 280, 218, 167, 96, 64, 49, 25, 13, 10, 6, 5, 0, 0, 0, 1, 0, 1], "edges": [1.723087714233245, 1.7379811428430407, 1.7528745714528364, 1.7677680000626321, 1.782661428672428, 1.7975548572822238, 1.8124482858920195, 1.8273417145018152, 1.8422351431116109, 1.8571285717214066, 1.8720220003312025, 1.8869154289409982, 1.9018088575507939, 1.9167022861605896, 1.9315957147703853, 1.946489143380181, 1.9613825719899767, 1.9762760005997726, 1.9911694292095683, 2.006062857819364, 2.0209562864291595, 2.0358497150389554, 2.0507431436487513, 2.065636572258547, 2.0805300008683427, 2.095423429478138, 2.110316858087934, 2.1252102866977296, 2.1401037153075255, 2.1549971439173214, 2.169890572527117, 2.184784001136913, 2.1996774297467083, 2.2145708583565042, 2.2294642869662997, 2.2443577155760956, 2.2592511441858916, 2.274144572795687, 2.289038001405483, 2.303931430015279, 2.3188248586250744] }, "2-1-0.99": { "var": 2.809507339991555, "es": 3.2228036656770676, "ci": [2.648690967851032, 2.983124725336829], "hist": [1, 1, 3, 4, 9, 20, 33, 60, 103, 174, 246, 354, 460, 546, 663, 711, 767, 766, 754, 703, 579, 517, 402, 353, 253, 173, 130, 69, 71, 30, 15, 11, 6, 8, 3, 0, 0, 1, 0, 1], "edges": [2.4818654656176204, 2.5005126055590026, 2.5191597455003847, 2.537806885441767, 2.5564540253831485, 2.5751011653245306, 2.5937483052659127, 2.612395445207295, 2.631042585148677, 2.649689725090059, 2.668336865031441, 2.6869840049728233, 2.7056311449142054, 2.724278284855587, 2.742925424796969, 2.7615725647383513, 2.7802197046797335, 2.7988668446211156, 2.8175139845624977, 2.83616112450388, 2.8548082644452615, 2.8734554043866436, 2.8921025443280257, 2.910749684269408, 2.92939682421079, 2.948043964152172, 2.966691104093554, 2.985338244034936, 3.0039853839763184, 3.0226325239177, 3.041279663859082, 3.0599268038004643, 3.0785739437418465, 3.0972210836832286, 3.1158682236246107, 3.134515363565993, 3.1531625035073745, 3.171809643448757, 3.1904567833901387, 3.209103923331521, 3.227751063272903] }, "2-10-0.95": { "var": 6.065868693486533, "es": 7.677490193438882, "ci": [5.169624807716385, 7.019699872906148], "hist": [5, 0, 3, 2, 10, 17, 31, 42, 73, 129, 190, 258, 344, 472, 584, 643, 648, 738, 763, 709, 680, 568, 505, 422, 318, 272, 200, 122, 96, 67, 30, 25, 16, 7, 4, 4, 2, 0, 0, 1], "edges": [4.240877585967566, 4.339549867598734, 4.438222149229903, 4.536894430861071, 4.635566712492239, 4.734238994123407, 4.832911275754576, 4.931583557385744, 5.030255839016911, 5.12892812064808, 5.227600402279248, 5.326272683910417, 5.4249449655415845, 5.523617247172753, 5.622289528803921, 5.720961810435089, 5.8196340920662575, 5.918306373697425, 6.016978655328593, 6.115650936959762, 6.2143232185909305, 6.312995500222098, 6.411667781853266, 6.510340063484435, 6.609012345115603, 6.7076846267467705, 6.806356908377939, 6.905029190009108, 7.003701471640276, 7.1023737532714435, 7.201046034902612, 7.29971831653378, 7.398390598164948, 7.4970628797961165, 7.595735161427285, 7.694407443058453, 7.793079724689621, 7.8917520063207895, 7.990424287951957, 8.089096569583125, 8.187768851214294] }, "2-10-0.99": { "var": 8.694291932247927, "es": 10.001249669992898, "ci": [7.75037493943989, 9.712185374269572], "hist": [3, 3, 2, 5, 13, 17, 36, 72, 73, 163, 225, 322, 423, 521, 647, 672, 728, 788, 714, 710, 639, 552, 419, 340, 277, 214, 156, 109, 59, 38, 26, 14, 9, 5, 3, 0, 2, 0, 0, 1], "edges": [6.786042698655348, 6.8929427782618085, 6.999842857868268, 7.106742937474729, 7.213643017081189, 7.320543096687649, 7.427443176294109, 7.534343255900569, 7.6412433355070295, 7.74814341511349, 7.85504349471995, 7.96194357432641, 8.06884365393287, 8.175743733539331, 8.282643813145791, 8.38954389275225, 8.496443972358712, 8.603344051965172, 8.710244131571631, 8.817144211178093, 8.924044290784552, 9.030944370391012, 9.137844449997473, 9.244744529603933, 9.351644609210393, 9.458544688816852, 9.565444768423312, 9.672344848029773, 9.779244927636233, 9.886145007242693, 9.993045086849154, 10.099945166455614, 10.206845246062073, 10.313745325668535, 10.420645405274994, 10.527545484881454, 10.634445564487915, 10.741345644094375, 10.848245723700835, 10.955145803307296, 11.062045882913756] } }; function update() { const d = results[[document.querySelector('#prior').value, document.querySelector('#horizon').value, document.querySelector('#confidence').value].join('-')]; document.querySelector('#var').textContent = d.var.toFixed(2) + '%'; document.querySelector('#es').textContent = d.es.toFixed(2) + '%'; document.querySelector('#interval').textContent = '95% credible interval for VaR: ' + d.ci.map(x => x.toFixed(2) + '%').join(' to '); let max = Math.max(...d.hist), w = 700 / d.hist.length, s = '<path d="M50 20V250H760" fill="none" stroke="#bbb"/>'; d.hist.forEach((n, i) => { let h = n / max * 210; s += `<rect x="${50 + i * w}" y="${250 - h}" width="${w - 1}" height="${h}" fill="#527c80"><title>${d.edges[i].toFixed(3)}–${d.edges[i + 1].toFixed(3)}%: ${n} draws</title></rect>` }); s += `<text x="50" y="277" fill="#777">${d.edges[0].toFixed(2)}%</text><text x="700" y="277" fill="#777">${d.edges.at(-1).toFixed(2)}%</text><text x="300" y="295" fill="#777">VaR estimate · log-return loss × 100</text>`; document.querySelector('#chart').innerHTML = s } document.querySelectorAll('select').forEach(s => s.onchange = update); update();</script>
+
+</html>

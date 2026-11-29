@@ -1,0 +1,906 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>q2_rule_comparison.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q2 · Voting-Rule Counterfactual Simulation</h1><p>q2_rule_comparison.ipynb</p><details><summary>Code cell 1</summary><pre>import pandas as pd
+import numpy as np
+
+# =========================
+# Load
+# =========================
+path = &quot;derive_final_filled.csv&quot;
+df = pd.read_csv(path)
+
+# =========================
+# Required columns check
+# =========================
+required = [&quot;season&quot;, &quot;week&quot;, &quot;rule_used&quot;, &quot;combined_rank&quot;, &quot;combined_percent&quot;, &quot;actual_eliminated&quot;]
+missing = [c for c in required if c not in df.columns]
+if missing:
+    raise ValueError(f&quot;Missing required columns: {missing}\nAvailable columns: {list(df.columns)}&quot;)
+
+# Make sure numeric/boolean fields are clean
+df[&quot;season&quot;] = pd.to_numeric(df[&quot;season&quot;], errors=&quot;coerce&quot;).astype(&quot;Int64&quot;)
+df[&quot;week&quot;] = pd.to_numeric(df[&quot;week&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_rank&quot;] = pd.to_numeric(df[&quot;combined_rank&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_percent&quot;] = pd.to_numeric(df[&quot;combined_percent&quot;], errors=&quot;coerce&quot;)
+
+# Coerce actual_eliminated to boolean
+if df[&quot;actual_eliminated&quot;].dtype != bool:
+    df[&quot;actual_eliminated&quot;] = df[&quot;actual_eliminated&quot;].astype(str).str.lower().map(
+        {&quot;true&quot;: True, &quot;1&quot;: True, &quot;yes&quot;: True, &quot;y&quot;: True, &quot;t&quot;: True,
+         &quot;false&quot;: False, &quot;0&quot;: False, &quot;no&quot;: False, &quot;n&quot;: False, &quot;f&quot;: False}
+    )
+df[&quot;actual_eliminated&quot;] = df[&quot;actual_eliminated&quot;].fillna(False).astype(bool)
+
+# =========================
+# Identify contestant/couple id column (must uniquely identify rows within a week)
+# =========================
+candidate_ids = [&quot;celebrity&quot;, &quot;contestant&quot;, &quot;couple&quot;, &quot;pair&quot;, &quot;name&quot;, &quot;celeb_name&quot;, &quot;team&quot;]
+id_col = next((c for c in candidate_ids if c in df.columns), None)
+if id_col is None:
+    # fallback: use row index as unique id (works but less interpretable)
+    df = df.reset_index().rename(columns={&quot;index&quot;: &quot;_row_id&quot;})
+    id_col = &quot;_row_id&quot;
+print(f&quot;Using id column: {id_col}&quot;)
+
+# =========================
+# Helper: compute final week per season and filter out
+# =========================
+# Final week = maximum week value within season (after dropping NaN weeks)
+final_week = df.dropna(subset=[&quot;week&quot;]).groupby(&quot;season&quot;)[&quot;week&quot;].max()
+df = df.merge(final_week.rename(&quot;final_week&quot;), on=&quot;season&quot;, how=&quot;left&quot;)
+
+# Skip final week and rows without season/week
+base = df.dropna(subset=[&quot;season&quot;, &quot;week&quot;]).copy()
+base = base[base[&quot;week&quot;] != base[&quot;final_week&quot;]].copy()
+
+# Skip weeks with no elimination (actual_eliminated all False)
+elim_counts = base.groupby([&quot;season&quot;, &quot;week&quot;])[&quot;actual_eliminated&quot;].sum().rename(&quot;k_actual&quot;)
+base = base.merge(elim_counts, on=[&quot;season&quot;, &quot;week&quot;], how=&quot;left&quot;)
+base = base[base[&quot;k_actual&quot;] &gt; 0].copy()
+
+# =========================
+# Core comparison logic per your rules
+# =========================
+def week_diff_flag(sub: pd.DataFrame, season: int) -&gt; bool:
+    &quot;&quot;&quot;
+    Returns True if &quot;difference exists&quot; for this (season, week) under your rules.
+    Assumes sub contains only one season-week.
+    &quot;&quot;&quot;
+    # Actual eliminated set
+    actual = set(sub.loc[sub[&quot;actual_eliminated&quot;], id_col].tolist())
+    k = len(actual)
+
+    if season in (1, 2):
+        # Actual rule: rank. Compare against alt = percent method =&gt; choose k smallest combined_percent
+        # (percent smaller = worse)
+        alt = set(
+            sub.sort_values(&quot;combined_percent&quot;, ascending=True)
+               .head(k)[id_col].tolist()
+        )
+        return alt != actual
+
+    if 3 &lt;= season &lt;= 27:
+        # Actual rule: percent. Compare against alt = rank method =&gt; choose k largest combined_rank
+        # (rank larger = worse)
+        alt = set(
+            sub.sort_values(&quot;combined_rank&quot;, ascending=False)
+               .head(k)[id_col].tolist()
+        )
+        return alt != actual
+
+    if 28 &lt;= season &lt;= 34:
+        # Actual rule: rank with save. Compare using percent bottom-2:
+        # If bottom-2 contains at least one actual eliminated =&gt; NO difference.
+        # Else =&gt; difference.
+        bottom2 = set(
+            sub.sort_values(&quot;combined_percent&quot;, ascending=True)
+               .head(2)[id_col].tolist()
+        )
+        return len(bottom2.intersection(actual)) == 0
+
+    # Seasons outside requested ranges: ignore (treat as no comparison)
+    return np.nan
+
+# Compute difference flag for each season-week
+diff_records = []
+for (s, w), sub in base.groupby([&quot;season&quot;, &quot;week&quot;], sort=True):
+    flag = week_diff_flag(sub, int(s))
+    if pd.isna(flag):
+        continue
+    diff_records.append({&quot;season&quot;: int(s), &quot;week&quot;: w, &quot;diff&quot;: bool(flag)})
+
+diff_df = pd.DataFrame(diff_records)
+
+# =========================
+# Aggregate into the three groups you requested
+# =========================
+def summarize_group(season_lo, season_hi, label):
+    g = diff_df[(diff_df[&quot;season&quot;] &gt;= season_lo) &amp; (diff_df[&quot;season&quot;] &lt;= season_hi)]
+    total_weeks = len(g)
+    diff_weeks = int(g[&quot;diff&quot;].sum()) if total_weeks else 0
+    pct = (diff_weeks / total_weeks * 100.0) if total_weeks else np.nan
+    return {
+        &quot;group&quot;: label,
+        &quot;season_range&quot;: f&quot;{season_lo}-{season_hi}&quot;,
+        &quot;weeks_compared&quot;: total_weeks,
+        &quot;weeks_with_difference&quot;: diff_weeks,
+        &quot;difference_percent&quot;: pct
+    }
+
+summary = pd.DataFrame([
+    summarize_group(1, 2, &quot;S1–S2 (actual=rank; compare alt=percent)&quot;),
+    summarize_group(3, 27, &quot;S3–S27 (actual=percent; compare alt=rank)&quot;),
+    summarize_group(28, 34, &quot;S28–S34 (actual=rank+save; compare alt=percent bottom2 hit)&quot;),
+])
+
+# Pretty print
+pd.set_option(&quot;display.max_colwidth&quot;, 120)
+print(&quot;\n=== Difference Summary (by your rules) ===&quot;)
+print(summary.to_string(index=False))
+
+# If you want the season-week list where differences occurred (optional):
+# print(&quot;\nSeason-weeks with differences:&quot;)
+# print(diff_df[diff_df[&quot;diff&quot;]].sort_values([&quot;season&quot;,&quot;week&quot;]).to_string(index=False))</pre></details><details><summary>Code cell 2</summary><pre>summary_path = &quot;difference_summary_by_rule.csv&quot;
+summary.to_csv(summary_path, index=False, encoding=&quot;utf-8-sig&quot;)
+
+print(f&quot;Saved summary to {summary_path}&quot;)
+</pre></details><details><summary>Code cell 3</summary><pre>detail_path = &quot;difference_by_season_week.csv&quot;
+diff_df.to_csv(detail_path, index=False, encoding=&quot;utf-8-sig&quot;)
+
+print(f&quot;Saved detailed differences to {detail_path}&quot;)
+</pre></details><details><summary>Code cell 4</summary><pre>import pandas as pd
+import numpy as np
+
+# =========================
+# Load
+# =========================
+path = &quot;derive_final_filled.csv&quot;
+df = pd.read_csv(path)
+
+# =========================
+# Identify columns
+# =========================
+# contestant identifier column
+candidate_ids = [&quot;celebrity&quot;, &quot;contestant&quot;, &quot;couple&quot;, &quot;pair&quot;, &quot;name&quot;, &quot;celeb_name&quot;, &quot;team&quot;]
+id_col = next((c for c in candidate_ids if c in df.columns), None)
+if id_col is None:
+    raise ValueError(f&quot;Cannot find a contestant/name column. Available columns: {list(df.columns)}&quot;)
+
+# elimination flag column (prefer actual_eliminated, fallback to is_eliminated)
+elim_col = &quot;actual_eliminated&quot; if &quot;actual_eliminated&quot; in df.columns else (
+    &quot;is_eliminated&quot; if &quot;is_eliminated&quot; in df.columns else None
+)
+if elim_col is None:
+    raise ValueError(&quot;Cannot find elimination flag column: need &#x27;actual_eliminated&#x27; or &#x27;is_eliminated&#x27;.&quot;)
+
+# required numeric columns
+for c in [&quot;season&quot;, &quot;week&quot;, &quot;combined_rank&quot;, &quot;combined_percent&quot;]:
+    if c not in df.columns:
+        raise ValueError(f&quot;Missing required column: {c}. Available columns: {list(df.columns)}&quot;)
+
+# =========================
+# Clean types
+# =========================
+df[&quot;season&quot;] = pd.to_numeric(df[&quot;season&quot;], errors=&quot;coerce&quot;)
+df[&quot;week&quot;] = pd.to_numeric(df[&quot;week&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_rank&quot;] = pd.to_numeric(df[&quot;combined_rank&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_percent&quot;] = pd.to_numeric(df[&quot;combined_percent&quot;], errors=&quot;coerce&quot;)
+
+# Coerce elimination flag to bool
+if df[elim_col].dtype != bool:
+    df[elim_col] = df[elim_col].astype(str).str.lower().map(
+        {&quot;true&quot;: True, &quot;1&quot;: True, &quot;yes&quot;: True, &quot;y&quot;: True, &quot;t&quot;: True,
+         &quot;false&quot;: False, &quot;0&quot;: False, &quot;no&quot;: False, &quot;n&quot;: False, &quot;f&quot;: False}
+    )
+df[elim_col] = df[elim_col].fillna(False).astype(bool)
+
+# Drop rows missing season/week
+df = df.dropna(subset=[&quot;season&quot;, &quot;week&quot;]).copy()
+df[&quot;season&quot;] = df[&quot;season&quot;].astype(int)
+df[&quot;week&quot;] = df[&quot;week&quot;].astype(int)
+
+# =========================
+# Exclude final week + weeks with no elimination
+# =========================
+final_week = df.groupby(&quot;season&quot;)[&quot;week&quot;].max().rename(&quot;final_week&quot;)
+df = df.merge(final_week, on=&quot;season&quot;, how=&quot;left&quot;)
+base = df[df[&quot;week&quot;] != df[&quot;final_week&quot;]].copy()
+
+# keep only weeks with at least one elimination
+k_actual = base.groupby([&quot;season&quot;, &quot;week&quot;])[elim_col].sum().rename(&quot;k_actual&quot;)
+base = base.merge(k_actual, on=[&quot;season&quot;, &quot;week&quot;], how=&quot;left&quot;)
+base = base[base[&quot;k_actual&quot;] &gt; 0].copy()
+
+# =========================
+# Helper to build weekly comparison rows
+# =========================
+def join_names(names):
+    names = [str(x) for x in names if pd.notna(x)]
+    return &quot;, &quot;.join(names)
+
+rows = []
+for (s, w), sub in base.groupby([&quot;season&quot;, &quot;week&quot;], sort=True):
+    k = int(sub[&quot;k_actual&quot;].iloc[0])  # number of actually eliminated contestants
+    actual_names = sub.loc[sub[elim_col], id_col].tolist()
+    actual_set = set(actual_names)
+
+    # S1-2: compare against smallest combined_percent (bottom k)
+    if s in (1, 2):
+        pred = (
+            sub.sort_values(&quot;combined_percent&quot;, ascending=True)
+               .head(k)[id_col].tolist()
+        )
+        pred_set = set(pred)
+
+        rows.append({
+            &quot;season&quot;: s,
+            &quot;week&quot;: w,
+            &quot;group&quot;: &quot;S1–S2&quot;,
+            &quot;actual_eliminated_names&quot;: join_names(actual_names),
+            &quot;predicted_names_by_alt_method&quot;: join_names(pred),  # min combined_percent
+            &quot;match&quot;: (pred_set == actual_set)
+        })
+
+    # S3-27: compare against largest combined_rank (worst k)
+    elif 3 &lt;= s &lt;= 27:
+        pred = (
+            sub.sort_values(&quot;combined_rank&quot;, ascending=False)
+               .head(k)[id_col].tolist()
+        )
+        pred_set = set(pred)
+
+        rows.append({
+            &quot;season&quot;: s,
+            &quot;week&quot;: w,
+            &quot;group&quot;: &quot;S3–S27&quot;,
+            &quot;actual_eliminated_names&quot;: join_names(actual_names),
+            &quot;predicted_names_by_alt_method&quot;: join_names(pred),  # max combined_rank
+            &quot;match&quot;: (pred_set == actual_set)
+        })
+
+# Final table
+out = pd.DataFrame(rows).sort_values([&quot;season&quot;, &quot;week&quot;]).reset_index(drop=True)
+
+# Show summary counts (optional)
+summary = out.groupby(&quot;group&quot;)[&quot;match&quot;].agg(
+    weeks_compared=&quot;count&quot;,
+    weeks_matched=&quot;sum&quot;
+).reset_index()
+summary[&quot;match_rate&quot;] = summary[&quot;weeks_matched&quot;] / summary[&quot;weeks_compared&quot;]
+
+print(&quot;=== Summary ===&quot;)
+print(summary.to_string(index=False))
+
+print(&quot;\n=== First 20 rows of comparison table ===&quot;)
+print(out.head(20).to_string(index=False))
+
+# Save full table if you want
+out_path = &quot;compare_S1-2_and_S3-27_actual_vs_alt.csv&quot;
+out.to_csv(out_path, index=False)
+print(f&quot;\nSaved full table to: {out_path}&quot;)</pre></details><details><summary>Code cell 5</summary><pre></pre></details><details><summary>Code cell 6</summary><pre>import pandas as pd
+import numpy as np
+
+# =========================
+# Load
+# =========================
+path = &quot;derive_final_filled.csv&quot;
+df = pd.read_csv(path)
+
+# =========================
+# Identify columns
+# =========================
+candidate_ids = [&quot;celebrity&quot;, &quot;contestant&quot;, &quot;couple&quot;, &quot;pair&quot;, &quot;name&quot;, &quot;celeb_name&quot;, &quot;team&quot;]
+id_col = next((c for c in candidate_ids if c in df.columns), None)
+if id_col is None:
+    raise ValueError(f&quot;Cannot find a contestant/name column. Available columns: {list(df.columns)}&quot;)
+
+elim_col = &quot;actual_eliminated&quot; if &quot;actual_eliminated&quot; in df.columns else (
+    &quot;is_eliminated&quot; if &quot;is_eliminated&quot; in df.columns else None
+)
+if elim_col is None:
+    raise ValueError(&quot;Cannot find elimination flag column: need &#x27;actual_eliminated&#x27; or &#x27;is_eliminated&#x27;.&quot;)
+
+for c in [&quot;season&quot;, &quot;week&quot;, &quot;combined_rank&quot;, &quot;combined_percent&quot;]:
+    if c not in df.columns:
+        raise ValueError(f&quot;Missing required column: {c}. Available columns: {list(df.columns)}&quot;)
+
+# =========================
+# Clean types
+# =========================
+df[&quot;season&quot;] = pd.to_numeric(df[&quot;season&quot;], errors=&quot;coerce&quot;)
+df[&quot;week&quot;] = pd.to_numeric(df[&quot;week&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_rank&quot;] = pd.to_numeric(df[&quot;combined_rank&quot;], errors=&quot;coerce&quot;)
+df[&quot;combined_percent&quot;] = pd.to_numeric(df[&quot;combined_percent&quot;], errors=&quot;coerce&quot;)
+
+# Coerce elimination flag to bool
+if df[elim_col].dtype != bool:
+    df[elim_col] = df[elim_col].astype(str).str.lower().map(
+        {&quot;true&quot;: True, &quot;1&quot;: True, &quot;yes&quot;: True, &quot;y&quot;: True, &quot;t&quot;: True,
+         &quot;false&quot;: False, &quot;0&quot;: False, &quot;no&quot;: False, &quot;n&quot;: False, &quot;f&quot;: False}
+    )
+df[elim_col] = df[elim_col].fillna(False).astype(bool)
+
+# Drop rows missing season/week
+df = df.dropna(subset=[&quot;season&quot;, &quot;week&quot;]).copy()
+df[&quot;season&quot;] = df[&quot;season&quot;].astype(int)
+df[&quot;week&quot;] = df[&quot;week&quot;].astype(int)
+
+# =========================
+# Exclude final week + weeks with no elimination
+# =========================
+final_week = df.groupby(&quot;season&quot;)[&quot;week&quot;].max().rename(&quot;final_week&quot;)
+df = df.merge(final_week, on=&quot;season&quot;, how=&quot;left&quot;)
+base = df[df[&quot;week&quot;] != df[&quot;final_week&quot;]].copy()
+
+# keep only weeks with at least one elimination
+k_actual = base.groupby([&quot;season&quot;, &quot;week&quot;])[elim_col].sum().rename(&quot;k_actual&quot;)
+base = base.merge(k_actual, on=[&quot;season&quot;, &quot;week&quot;], how=&quot;left&quot;)
+base = base[base[&quot;k_actual&quot;] &gt; 0].copy()
+
+# =========================
+# Helper
+# =========================
+def join_names(names):
+    names = [str(x) for x in names if pd.notna(x)]
+    return &quot;, &quot;.join(names)
+
+# =========================
+# Build comparison rows
+# =========================
+rows = []
+for (s, w), sub in base.groupby([&quot;season&quot;, &quot;week&quot;], sort=True):
+    k = int(sub[&quot;k_actual&quot;].iloc[0])  # number of actually eliminated contestants (could be &gt;1)
+    actual_names = sub.loc[sub[elim_col], id_col].tolist()
+    actual_set = set(actual_names)
+
+    # --- S1–S2: actual=rank, compare alt=percent bottom-k ---
+    if s in (1, 2):
+        pred = (
+            sub.sort_values(&quot;combined_percent&quot;, ascending=True)
+               .head(k)[id_col].tolist()
+        )
+        pred_set = set(pred)
+
+        rows.append({
+            &quot;season&quot;: s,
+            &quot;week&quot;: w,
+            &quot;group&quot;: &quot;S1–S2&quot;,
+            &quot;actual_eliminated_names&quot;: join_names(actual_names),
+            &quot;predicted_names_by_alt_method&quot;: join_names(pred),  # min combined_percent
+            &quot;match&quot;: (pred_set == actual_set)
+        })
+
+    # --- S3–S27: actual=percent, compare alt=rank worst-k ---
+    elif 3 &lt;= s &lt;= 27:
+        pred = (
+            sub.sort_values(&quot;combined_rank&quot;, ascending=False)
+               .head(k)[id_col].tolist()
+        )
+        pred_set = set(pred)
+
+        rows.append({
+            &quot;season&quot;: s,
+            &quot;week&quot;: w,
+            &quot;group&quot;: &quot;S3–S27&quot;,
+            &quot;actual_eliminated_names&quot;: join_names(actual_names),
+            &quot;predicted_names_by_alt_method&quot;: join_names(pred),  # max combined_rank
+            &quot;match&quot;: (pred_set == actual_set)
+        })
+
+    # --- S28–S34: actual=rank+save, compare using percent bottom-2 hit ---
+    elif 28 &lt;= s &lt;= 34:
+        bottom2 = (
+            sub.sort_values(&quot;combined_percent&quot;, ascending=True)
+               .head(2)[id_col].tolist()
+        )
+        bottom2_set = set(bottom2)
+
+        # match=True means &quot;no difference&quot; under your rule: bottom-2 contains &gt;=1 actual eliminated
+        match = (len(bottom2_set.intersection(actual_set)) &gt; 0)
+
+        rows.append({
+            &quot;season&quot;: s,
+            &quot;week&quot;: w,
+            &quot;group&quot;: &quot;S28–S34&quot;,
+            &quot;actual_eliminated_names&quot;: join_names(actual_names),
+            &quot;predicted_names_by_alt_method&quot;: join_names(bottom2),  # bottom-2 combined_percent
+            &quot;match&quot;: match
+        })
+
+# Final table
+out = pd.DataFrame(rows).sort_values([&quot;season&quot;, &quot;week&quot;]).reset_index(drop=True)
+
+# Summary by group
+summary = out.groupby(&quot;group&quot;)[&quot;match&quot;].agg(
+    weeks_compared=&quot;count&quot;,
+    weeks_matched=&quot;sum&quot;
+).reset_index()
+summary[&quot;match_rate&quot;] = summary[&quot;weeks_matched&quot;] / summary[&quot;weeks_compared&quot;]
+
+print(&quot;=== Summary ===&quot;)
+print(summary.to_string(index=False))
+
+print(&quot;\n=== First 20 rows of comparison table ===&quot;)
+print(out.head(20).to_string(index=False))
+
+# Save full table
+out_path = &quot;compare_S1-2_S3-27_S28-34_actual_vs_alt.csv&quot;
+out.to_csv(out_path, index=False)
+print(f&quot;\nSaved full table to: {out_path}&quot;)</pre></details><details><summary>Code cell 7</summary><pre>
+
+import pandas as pd
+import numpy as np
+
+# =========================
+# Load data
+# =========================
+df = pd.read_csv(&quot;derive_final_filled.csv&quot;)
+comp = pd.read_csv(&quot;compare_S1-2_S3-27_S28-34_actual_vs_alt.csv&quot;)
+
+# =========================
+# Keep only &quot;difference weeks&quot; (match == False)
+# =========================
+diff_weeks = comp.loc[comp[&quot;match&quot;] == False, [&quot;season&quot;, &quot;week&quot;]].drop_duplicates()
+
+# sample restrictions consistent with your earlier logic:
+# - remove final week
+# - remove weeks with no elimination
+df = df[df[&quot;is_final_week&quot;] == False].copy()
+
+elim_counts = df.groupby([&quot;season&quot;, &quot;week&quot;])[&quot;actual_eliminated&quot;].sum().rename(&quot;k_actual&quot;)
+df = df.merge(elim_counts, on=[&quot;season&quot;, &quot;week&quot;], how=&quot;left&quot;)
+df = df[df[&quot;k_actual&quot;] &gt; 0].copy()
+
+# filter down to only weeks where rank vs percent produced differences
+df_diff = df.merge(diff_weeks, on=[&quot;season&quot;, &quot;week&quot;], how=&quot;inner&quot;)
+
+print(&quot;Difference weeks included:&quot;, df_diff[[&quot;season&quot;, &quot;week&quot;]].drop_duplicates().shape[0])
+
+# =========================
+# Helper: compute weekly fan/judge alignment for both methods
+# =========================
+def compute_week_metrics(sub):
+    sub = sub.copy()
+
+    # method-implied positions (1 = best)
+    # Rank method: smaller combined_rank is better
+    sub[&quot;pos_rank&quot;] = sub[&quot;combined_rank&quot;].rank(method=&quot;average&quot;, ascending=True)
+
+    # Percent method: larger combined_percent is better (since small is &quot;worst&quot;)
+    sub[&quot;pos_pct&quot;] = sub[&quot;combined_percent&quot;].rank(method=&quot;average&quot;, ascending=False)
+
+    def spearman(a, b):
+        return pd.Series(a).corr(pd.Series(b), method=&quot;spearman&quot;)
+
+    def mean_abs(a, b):
+        a = np.asarray(a, dtype=float)
+        b = np.asarray(b, dtype=float)
+        return np.nanmean(np.abs(a - b))
+
+    out = {}
+    # rank method
+    out[&quot;rho_rank_fan&quot;] = spearman(sub[&quot;pos_rank&quot;], sub[&quot;vote_rank&quot;])
+    out[&quot;rho_rank_judge&quot;] = spearman(sub[&quot;pos_rank&quot;], sub[&quot;judge_rank&quot;])
+    out[&quot;dist_rank_fan&quot;] = mean_abs(sub[&quot;pos_rank&quot;], sub[&quot;vote_rank&quot;])
+    out[&quot;dist_rank_judge&quot;] = mean_abs(sub[&quot;pos_rank&quot;], sub[&quot;judge_rank&quot;])
+
+    # percent method
+    out[&quot;rho_percent_fan&quot;] = spearman(sub[&quot;pos_pct&quot;], sub[&quot;vote_rank&quot;])
+    out[&quot;rho_percent_judge&quot;] = spearman(sub[&quot;pos_pct&quot;], sub[&quot;judge_rank&quot;])
+    out[&quot;dist_percent_fan&quot;] = mean_abs(sub[&quot;pos_pct&quot;], sub[&quot;vote_rank&quot;])
+    out[&quot;dist_percent_judge&quot;] = mean_abs(sub[&quot;pos_pct&quot;], sub[&quot;judge_rank&quot;])
+
+    return out
+
+# =========================
+# Compute per-week metrics (only weeks with differences)
+# =========================
+week_rows = []
+for (s, w), sub in df_diff.groupby([&quot;season&quot;, &quot;week&quot;], sort=True):
+    m = compute_week_metrics(sub)
+    m.update({&quot;season&quot;: int(s), &quot;week&quot;: int(w)})
+    week_rows.append(m)
+
+week_metrics = pd.DataFrame(week_rows)
+
+# =========================
+# Aggregate: means across difference weeks
+# =========================
+means = week_metrics.mean(numeric_only=True)
+
+# FanLean metrics
+fanlean_corr_rank = means[&quot;rho_rank_fan&quot;] - means[&quot;rho_rank_judge&quot;]
+fanlean_corr_pct  = means[&quot;rho_percent_fan&quot;] - means[&quot;rho_percent_judge&quot;]
+
+fanlean_dist_rank = means[&quot;dist_rank_judge&quot;] - means[&quot;dist_rank_fan&quot;]
+fanlean_dist_pct  = means[&quot;dist_percent_judge&quot;] - means[&quot;dist_percent_fan&quot;]
+
+summary = pd.DataFrame([
+    {
+        &quot;method&quot;: &quot;Rank method&quot;,
+        &quot;mean_spearman_to_fan&quot;: means[&quot;rho_rank_fan&quot;],
+        &quot;mean_spearman_to_judge&quot;: means[&quot;rho_rank_judge&quot;],
+        &quot;FanLean_corr&quot;: fanlean_corr_rank,
+        &quot;mean_absdist_to_fan&quot;: means[&quot;dist_rank_fan&quot;],
+        &quot;mean_absdist_to_judge&quot;: means[&quot;dist_rank_judge&quot;],
+        &quot;FanLean_dist&quot;: fanlean_dist_rank,
+    },
+    {
+        &quot;method&quot;: &quot;Percent method&quot;,
+        &quot;mean_spearman_to_fan&quot;: means[&quot;rho_percent_fan&quot;],
+        &quot;mean_spearman_to_judge&quot;: means[&quot;rho_percent_judge&quot;],
+        &quot;FanLean_corr&quot;: fanlean_corr_pct,
+        &quot;mean_absdist_to_fan&quot;: means[&quot;dist_percent_fan&quot;],
+        &quot;mean_absdist_to_judge&quot;: means[&quot;dist_percent_judge&quot;],
+        &quot;FanLean_dist&quot;: fanlean_dist_pct,
+    }
+])
+
+pd.set_option(&quot;display.max_columns&quot;, None)
+pd.set_option(&quot;display.width&quot;, 200)
+
+print(&quot;\n=== Fan vs Judge Alignment (ONLY difference weeks) ===&quot;)
+print(summary.to_string(index=False))
+
+# =========================
+# Decide which method is more fan-leaning
+# =========================
+winner_corr = &quot;Percent method&quot; if fanlean_corr_pct &gt; fanlean_corr_rank else &quot;Rank method&quot;
+winner_dist = &quot;Percent method&quot; if fanlean_dist_pct &gt; fanlean_dist_rank else &quot;Rank method&quot;
+
+print(&quot;\nConclusion:&quot;)
+print(f&quot;- By correlation-based FanLean, more fan-leaning method = {winner_corr}&quot;)
+print(f&quot;- By distance-based FanLean, more fan-leaning method = {winner_dist}&quot;)
+
+# Optional: save outputs
+summary.to_csv(&quot;fanlean_summary_difference_weeks.csv&quot;, index=False)
+week_metrics.to_csv(&quot;fanlean_by_week_difference_weeks.csv&quot;, index=False)
+print(&quot;\nSaved:&quot;)
+print(&quot;- fanlean_summary_difference_weeks.csv&quot;)
+print(&quot;- fanlean_by_week_difference_weeks.csv&quot;)</pre></details><details><summary>Code cell 8</summary><pre># -*- coding: utf-8 -*-
+&quot;&quot;&quot;
+DWTS “争议选手”机制对比：Rank vs Percent + (可选) Judge Save
+✅ 适配：每一季周数不一样（final week = 该季最大week）
+✅ 适配：模拟淘汰顺序与真实不同导致“某选手在某周缺数据”的情况（自动视为当周极差表现）
+
+数据文件（已挂载）：
+/mnt/data/derive_final_filled.csv
+
+输出：
+对 4 个争议选手分别输出一张汇总表：
+- Actual：真实淘汰周/最终名次（由你给定）
+- Sim-Rank
+- Sim-Percent
+- Sim-Rank+Save（Bottom2 -&gt; 评委决定淘汰谁）
+- Sim-Percent+Save
+并附带判断：不同方法是否同名次、是否更早淘汰
+&quot;&quot;&quot;
+
+import pandas as pd
+import numpy as np
+
+DATA_PATH = &quot;derive_final_filled.csv&quot;
+
+# ---------------------------
+# 0) 读入数据 &amp; 校验列
+# ---------------------------
+df = pd.read_csv(DATA_PATH)
+
+# 允许你数据里列名略有不同的话，可在这里加映射
+# （如果你的列名完全一致就不用动）
+COLS = {
+    &quot;season&quot;: &quot;season&quot;,
+    &quot;week&quot;: &quot;week&quot;,
+    &quot;contestant&quot;: &quot;contestant&quot;,
+    &quot;actual_eliminated&quot;: &quot;actual_eliminated&quot;,
+    &quot;combined_rank&quot;: &quot;combined_rank&quot;,
+    &quot;combined_percent&quot;: &quot;combined_percent&quot;,
+    &quot;judge_rank&quot;: &quot;judge_rank&quot;,
+    &quot;judge_percent&quot;: &quot;judge_percent&quot;,
+}
+for k, v in COLS.items():
+    if v not in df.columns:
+        raise ValueError(f&quot;CSV缺少必要列：{v}（请检查derive_final_filled.csv列名）&quot;)
+
+# 类型统一
+df[COLS[&quot;season&quot;]] = df[COLS[&quot;season&quot;]].astype(int)
+df[COLS[&quot;week&quot;]] = df[COLS[&quot;week&quot;]].astype(int)
+df[COLS[&quot;actual_eliminated&quot;]] = df[COLS[&quot;actual_eliminated&quot;]].astype(bool)
+
+# ---------------------------
+# 1) 工具函数
+# ---------------------------
+def final_week_of_season(season: int) -&gt; int:
+    &quot;&quot;&quot;每季决赛周 = 该季最大 week（因为每季周数不一样）&quot;&quot;&quot;
+    s = df[df[COLS[&quot;season&quot;]] == season]
+    if s.empty:
+        raise ValueError(f&quot;Season {season} 在数据中不存在&quot;)
+    return int(s[COLS[&quot;week&quot;]].max())
+
+def season_weeks(season_df: pd.DataFrame) -&gt; list[int]:
+    &quot;&quot;&quot;该季真实存在的周列表&quot;&quot;&quot;
+    return sorted(season_df[COLS[&quot;week&quot;]].unique().tolist())
+
+def elim_counts_by_week(season_df: pd.DataFrame) -&gt; dict[int, int]:
+    &quot;&quot;&quot;该季每周实际淘汰人数（保持节目淘汰节奏一致）&quot;&quot;&quot;
+    return (
+        season_df.groupby(COLS[&quot;week&quot;])[COLS[&quot;actual_eliminated&quot;]]
+        .sum()
+        .astype(int)
+        .to_dict()
+    )
+
+def worst_by_method(week_df: pd.DataFrame, method: str) -&gt; pd.DataFrame:
+    &quot;&quot;&quot;
+    返回从“最差 -&gt; 最好”的排序（方便取最差/Bottom2）
+    method:
+      - &#x27;rank&#x27;    : combined_rank 越大越差
+      - &#x27;percent&#x27; : combined_percent 越小越差
+    &quot;&quot;&quot;
+    if method == &quot;rank&quot;:
+        return week_df.sort_values([COLS[&quot;combined_rank&quot;], COLS[&quot;judge_rank&quot;]],
+                                   ascending=[False, False])
+    if method == &quot;percent&quot;:
+        return week_df.sort_values([COLS[&quot;combined_percent&quot;], COLS[&quot;judge_percent&quot;]],
+                                   ascending=[True, True])
+    raise ValueError(&quot;method 必须是 &#x27;rank&#x27; 或 &#x27;percent&#x27;&quot;)
+
+def judge_save_eliminate(bottom2: pd.DataFrame, method: str) -&gt; str:
+    &quot;&quot;&quot;
+    Bottom2 -&gt; 评委决定淘汰谁（确定性规则）：
+      - rank: judge_rank 大者更差 -&gt; 淘汰 judge_rank 更大的
+      - percent: judge_percent 小者更差 -&gt; 淘汰 judge_percent 更小的
+    &quot;&quot;&quot;
+    a = bottom2.iloc[0]
+    b = bottom2.iloc[1]
+
+    if method == &quot;rank&quot;:
+        if a[COLS[&quot;judge_rank&quot;]] &gt; b[COLS[&quot;judge_rank&quot;]]:
+            return a[COLS[&quot;contestant&quot;]]
+        if b[COLS[&quot;judge_rank&quot;]] &gt; a[COLS[&quot;judge_rank&quot;]]:
+            return b[COLS[&quot;contestant&quot;]]
+        # tie：用 combined_rank 更差者淘汰
+        return a[COLS[&quot;contestant&quot;]] if a[COLS[&quot;combined_rank&quot;]] &gt;= b[COLS[&quot;combined_rank&quot;]] else b[COLS[&quot;contestant&quot;]]
+
+    if method == &quot;percent&quot;:
+        if a[COLS[&quot;judge_percent&quot;]] &lt; b[COLS[&quot;judge_percent&quot;]]:
+            return a[COLS[&quot;contestant&quot;]]
+        if b[COLS[&quot;judge_percent&quot;]] &lt; a[COLS[&quot;judge_percent&quot;]]:
+            return b[COLS[&quot;contestant&quot;]]
+        # tie：用 combined_percent 更差者淘汰
+        return a[COLS[&quot;contestant&quot;]] if a[COLS[&quot;combined_percent&quot;]] &lt;= b[COLS[&quot;combined_percent&quot;]] else b[COLS[&quot;contestant&quot;]]
+
+    raise ValueError(&quot;method 必须是 &#x27;rank&#x27; 或 &#x27;percent&#x27;&quot;)
+
+# ---------------------------
+# 2) 核心：整季模拟（稳健版）
+# ---------------------------
+def simulate_season(season: int, method: str, judge_save: bool = False) -&gt; pd.DataFrame:
+    &quot;&quot;&quot;
+    模拟某一季淘汰：
+      - final week = 该季 max week
+      - 只循环该季真实存在的 weeks
+      - 若模拟中某选手在某周缺数据（真实已淘汰导致CSV没那周记录），则视为当周极差表现（自动垫底）
+    返回每位选手：
+      - elim_week（若进入决赛则=final week）
+      - final_rank（1=冠军）
+    &quot;&quot;&quot;
+    season_df = df[df[COLS[&quot;season&quot;]] == season].copy()
+    if season_df.empty:
+        raise ValueError(f&quot;Season {season} 在数据中不存在&quot;)
+
+    weeks = season_weeks(season_df)
+    fw = final_week_of_season(season)
+    elim_counts = elim_counts_by_week(season_df)
+
+    # 初始选手：取该季最早一周出现的全部人
+    w0 = weeks[0]
+    initial = season_df[season_df[COLS[&quot;week&quot;]] == w0][COLS[&quot;contestant&quot;]].unique().tolist()
+    remaining = set(initial)
+    N = len(initial)
+
+    elim_week = {}   # contestant -&gt; week
+    elim_order = []  # 按淘汰顺序（越早越靠前）
+
+    def get_week_rows(w: int, remaining_set: set) -&gt; pd.DataFrame:
+        &quot;&quot;&quot;
+        取当周仍在赛的选手数据；如果缺数据（真实里早淘汰），自动补极差值让其垫底。
+        &quot;&quot;&quot;
+        w_all = season_df[season_df[COLS[&quot;week&quot;]] == w].copy()
+        if w_all.empty:
+            raise ValueError(f&quot;Season {season} 没有 Week {w} 的数据（weeks={weeks})&quot;)
+
+        wdf = w_all[w_all[COLS[&quot;contestant&quot;]].isin(remaining_set)].copy()
+        have = set(wdf[COLS[&quot;contestant&quot;]].unique().tolist())
+        missing = list(remaining_set - have)
+
+        if missing:
+            # 构造“极差表现”补齐（使其容易在该周被淘汰）
+            if method == &quot;rank&quot;:
+                # rank越大越差
+                worst_combined = float(w_all[COLS[&quot;combined_rank&quot;]].max()) + 1000.0
+                worst_judge = float(w_all[COLS[&quot;judge_rank&quot;]].max()) + 1000.0
+                filler = pd.DataFrame({
+                    COLS[&quot;season&quot;]: [season] * len(missing),
+                    COLS[&quot;week&quot;]: [w] * len(missing),
+                    COLS[&quot;contestant&quot;]: missing,
+                    COLS[&quot;combined_rank&quot;]: [worst_combined] * len(missing),
+                    COLS[&quot;judge_rank&quot;]: [worst_judge] * len(missing),
+                    # 下面两列占位（不参与rank排序）
+                    COLS[&quot;combined_percent&quot;]: [0.0] * len(missing),
+                    COLS[&quot;judge_percent&quot;]: [0.0] * len(missing),
+                    COLS[&quot;actual_eliminated&quot;]: [False] * len(missing),
+                })
+            else:
+                # percent越小越差
+                worst_combined = float(w_all[COLS[&quot;combined_percent&quot;]].min()) - 1.0
+                worst_judge = float(w_all[COLS[&quot;judge_percent&quot;]].min()) - 1.0
+                filler = pd.DataFrame({
+                    COLS[&quot;season&quot;]: [season] * len(missing),
+                    COLS[&quot;week&quot;]: [w] * len(missing),
+                    COLS[&quot;contestant&quot;]: missing,
+                    COLS[&quot;combined_percent&quot;]: [worst_combined] * len(missing),
+                    COLS[&quot;judge_percent&quot;]: [worst_judge] * len(missing),
+                    # 占位（不参与percent排序）
+                    COLS[&quot;combined_rank&quot;]: [9999.0] * len(missing),
+                    COLS[&quot;judge_rank&quot;]: [9999.0] * len(missing),
+                    COLS[&quot;actual_eliminated&quot;]: [False] * len(missing),
+                })
+
+            wdf = pd.concat([wdf, filler], ignore_index=True)
+
+        return wdf
+
+    # 主循环
+    final_order = None
+
+    for w in weeks:
+        if not remaining:
+            break
+
+        # 决赛周：给剩余选手按该方法排最终名次
+        if w == fw:
+            wdf = get_week_rows(w, remaining)
+
+            if method == &quot;rank&quot;:
+                # combined_rank 小者更好
+                final_sorted = wdf.sort_values([COLS[&quot;combined_rank&quot;], COLS[&quot;judge_rank&quot;]],
+                                               ascending=[True, True])
+            else:
+                # combined_percent 大者更好
+                final_sorted = wdf.sort_values([COLS[&quot;combined_percent&quot;], COLS[&quot;judge_percent&quot;]],
+                                               ascending=[False, False])
+
+            final_order = final_sorted[COLS[&quot;contestant&quot;]].tolist()  # 从最好 -&gt; 最差
+            for c in final_order:
+                elim_week[c] = fw
+            break
+
+        # 非决赛周：按真实节目当周淘汰人数淘汰
+        n_elim = int(elim_counts.get(w, 0))
+        if n_elim &lt;= 0:
+            continue
+
+        for _ in range(n_elim):
+            if len(remaining) &lt;= 1:
+                break
+
+            wdf = get_week_rows(w, remaining)
+            ordered_worst = worst_by_method(wdf, method)
+
+            if judge_save and len(ordered_worst) &gt;= 2:
+                bottom2 = ordered_worst.head(2).reset_index(drop=True)
+                eliminated = judge_save_eliminate(bottom2, method)
+            else:
+                eliminated = ordered_worst.iloc[0][COLS[&quot;contestant&quot;]]
+
+            elim_week[eliminated] = w
+            elim_order.append(eliminated)
+            remaining.remove(eliminated)
+
+    # 兜底：如果数据里没有走到 fw（极少见），用最后一周当决赛周
+    if final_order is None:
+        fw2 = weeks[-1]
+        wdf = get_week_rows(fw2, remaining)
+        if method == &quot;rank&quot;:
+            final_sorted = wdf.sort_values([COLS[&quot;combined_rank&quot;], COLS[&quot;judge_rank&quot;]],
+                                           ascending=[True, True])
+        else:
+            final_sorted = wdf.sort_values([COLS[&quot;combined_percent&quot;], COLS[&quot;judge_percent&quot;]],
+                                           ascending=[False, False])
+        final_order = final_sorted[COLS[&quot;contestant&quot;]].tolist()
+        for c in final_order:
+            elim_week[c] = fw2
+        fw = fw2  # 同步
+
+    # 计算最终名次：越早淘汰名次越后；决赛按 final_order 给 1,2,3...
+    final_rank = {}
+
+    # 先给被淘汰的
+    for i, c in enumerate(elim_order):
+        final_rank[c] = N - i  # 第一个淘汰=N名，第二个=N-1名...
+
+    # 再给决赛剩余
+    for r, c in enumerate(final_order, start=1):
+        final_rank[c] = r
+
+    out = pd.DataFrame({
+        &quot;contestant&quot;: initial,
+        &quot;elim_week&quot;: [int(elim_week.get(c, fw)) for c in initial],
+        &quot;final_rank&quot;: [int(final_rank.get(c, np.nan)) for c in initial],
+        &quot;season&quot;: season,
+        &quot;method&quot;: method,
+        &quot;judge_save&quot;: judge_save,
+        &quot;final_week&quot;: fw,
+    })
+    return out
+
+# ---------------------------
+# 3) 争议选手设定（你给的真实赛果）
+#    注意：actual_week=None 表示“进决赛（最终名次给定）”
+# ---------------------------
+raw_controversial = [
+    (&quot;Jerry Rice&quot;, 2, None, 2),
+    (&quot;Billy Ray Cyrus&quot;, 4, 8, 5),
+    (&quot;Bristol Palin&quot;, 11, None, 3),
+    (&quot;Bobby Bones&quot;, 27, None, 1),
+]
+
+controversial = []
+for name, season, actual_week, actual_rank in raw_controversial:
+    fw = final_week_of_season(season)
+    if actual_week is None:
+        actual_week = fw
+    else:
+        actual_week = min(int(actual_week), fw)  # 防越界：你写的周数超过该季周数则截断到决赛周
+    controversial.append((name, season, actual_week, actual_rank))
+
+# ---------------------------
+# 4) 输出汇总表
+# ---------------------------
+def fmt_week(week_num: int, final_week: int) -&gt; str:
+    week_num = int(week_num)
+    return f&quot;Final (Week {final_week})&quot; if week_num == final_week else f&quot;Week {week_num}&quot;
+
+def earlier_than(sim_week: int, actual_week: int) -&gt; bool:
+    return int(sim_week) &lt; int(actual_week)
+
+for name, season, actual_week, actual_rank in controversial:
+    fw = final_week_of_season(season)
+
+    sim_rank = simulate_season(season, method=&quot;rank&quot;, judge_save=False)
+    sim_percent = simulate_season(season, method=&quot;percent&quot;, judge_save=False)
+    sim_rank_save = simulate_season(season, method=&quot;rank&quot;, judge_save=True)
+    sim_percent_save = simulate_season(season, method=&quot;percent&quot;, judge_save=True)
+
+    def pick(sim_df: pd.DataFrame):
+        row = sim_df[sim_df[&quot;contestant&quot;] == name]
+        if row.empty:
+            raise ValueError(f&quot;在 Season {season} 的模拟结果里找不到选手：{name}（检查拼写/数据）&quot;)
+        r = row.iloc[0]
+        return int(r[&quot;elim_week&quot;]), int(r[&quot;final_rank&quot;])
+
+    rk_w, rk_r = pick(sim_rank)
+    pc_w, pc_r = pick(sim_percent)
+    rks_w, rks_r = pick(sim_rank_save)
+    pcs_w, pcs_r = pick(sim_percent_save)
+
+    summary = pd.DataFrame([
+        [&quot;Actual&quot;,          fmt_week(actual_week, fw), actual_rank, np.nan, np.nan],
+        [&quot;Sim-Rank&quot;,        fmt_week(rk_w, fw),        rk_r,       rk_r == actual_rank,  earlier_than(rk_w, actual_week)],
+        [&quot;Sim-Percent&quot;,     fmt_week(pc_w, fw),        pc_r,       pc_r == actual_rank,  earlier_than(pc_w, actual_week)],
+        [&quot;Sim-Rank+Save&quot;,   fmt_week(rks_w, fw),       rks_r,      rks_r == actual_rank, earlier_than(rks_w, actual_week)],
+        [&quot;Sim-Percent+Save&quot;,fmt_week(pcs_w, fw),       pcs_r,      pcs_r == actual_rank, earlier_than(pcs_w, actual_week)],
+    ], columns=[&quot;Scenario&quot;, &quot;Elim/Final Week&quot;, &quot;Final Rank&quot;, &quot;Match Actual Rank?&quot;, &quot;Earlier Than Actual?&quot;])
+
+    # 额外比较：Rank vs Percent 是否同结果
+    same_rank_rank_vs_percent = (rk_r == pc_r)
+    same_week_rank_vs_percent = (rk_w == pc_w)
+
+    print(&quot;\n&quot; + &quot;=&quot; * 90)
+    print(f&quot;Controversial contestant: {name} | Season {season} | Final Week = {fw}&quot;)
+    print(summary.to_string(index=False))
+
+    print(&quot;\nChecks (Rank vs Percent):&quot;)
+    print(f&quot;- Same FINAL RANK?  {same_rank_rank_vs_percent}  (Rank={rk_r}, Percent={pc_r})&quot;)
+    print(f&quot;- Same ELIM/FINAL WEEK?  {same_week_rank_vs_percent}  (Rank={rk_w}, Percent={pc_w})&quot;)
+
+print(&quot;\nDone.&quot;)</pre></details><details><summary>Code cell 9</summary><pre></pre></details></html>

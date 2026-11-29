@@ -1,0 +1,309 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>q4_stress_test.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q4 · Fairness–Suspense Voting-System Design</h1><p>q4_stress_test.ipynb</p><details><summary>Code cell 1</summary><pre>import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# 设置绘图风格
+plt.style.use(&#x27;seaborn-whitegrid&#x27;)
+# 确保字体设置
+plt.rcParams[&#x27;font.family&#x27;] = &#x27;sans-serif&#x27;
+plt.rcParams[&#x27;font.sans-serif&#x27;] = [&#x27;Arial&#x27;, &#x27;DejaVu Sans&#x27;, &#x27;SimHei&#x27;] 
+
+
+# 1. 核心算法定义 
+
+
+def calculate_ranks(df, score_col, ascending=False):
+    &quot;&quot;&quot;辅助函数：计算排名（支持并列，数值越小排名越高）&quot;&quot;&quot;
+    return df[score_col].rank(ascending=ascending, method=&#x27;min&#x27;)
+
+def scheme_A_z_score(df_week):
+    &quot;&quot;&quot;
+    方案 A: 标准分融合制 (Z-Score Fusion)
+    逻辑：S = 0.5 * Z_judge + 0.5 * Z_fan
+    特点：强制拉平评委和粉丝的方差，消除粉丝刷票的统治力。
+    &quot;&quot;&quot;
+    df = df_week.copy()
+    
+    # 计算 Z-Score (标准化)
+    cols = [&#x27;total_judge_score&#x27;, &#x27;est_fan_vote_share&#x27;]
+    for col in cols:
+        mean = df[col].mean()
+        std = df[col].std()
+        if pd.isna(std) or std == 0: std = 1 # 防止除以0或NaN
+        df[f&#x27;z_{col}&#x27;] = (df[col] - mean) / std
+        
+    # 综合得分 (50/50权重)
+    df[&#x27;score_scheme_A&#x27;] = 0.5 * df[&#x27;z_total_judge_score&#x27;] + 0.5 * df[&#x27;z_est_fan_vote_share&#x27;]
+    # 计算新排名 (分数越高排名越靠前 -&gt; ascending=False)
+    df[&#x27;rank_scheme_A&#x27;] = calculate_ranks(df, &#x27;score_scheme_A&#x27;, ascending=False)
+    
+    return df
+
+def scheme_B_dance_off(df_week):
+    &quot;&quot;&quot;
+    方案 B: 末位对决制 (Bottom-Two Dance-Off)
+    逻辑：计算综合排名 -&gt; 找出倒数两名 -&gt; 评委分高者幸存
+    特点：保护技术好的选手不被粉丝票“冤死”。
+    &quot;&quot;&quot;
+    df = df_week.copy()
+    
+    # 1. 先按传统排名（模拟现有规则：排名和 Rank Sum）
+    
+    df[&#x27;rank_judge&#x27;] = calculate_ranks(df, &#x27;total_judge_score&#x27;, ascending=False)
+    df[&#x27;rank_fan&#x27;] = calculate_ranks(df, &#x27;est_fan_vote_share&#x27;, ascending=False)
+    df[&#x27;score_combined&#x27;] = df[&#x27;rank_judge&#x27;] + df[&#x27;rank_fan&#x27;] # 值越小越好
+    
+    # 初始排名 (数值越小越好)
+    df[&#x27;temp_rank&#x27;] = df[&#x27;score_combined&#x27;].rank(ascending=True, method=&#x27;min&#x27;)
+    
+    # 2. 识别 Bottom 2 (倒数两名)
+    # 获取唯一的排名值，找出最大的两个（即倒数第一和倒数第二）
+    unique_ranks = sorted(df[&#x27;temp_rank&#x27;].unique())
+    if len(unique_ranks) &gt;= 2:
+        cutoff = unique_ranks[-2] # 倒数第二的排名值
+        bottom_2_mask = df[&#x27;temp_rank&#x27;] &gt;= cutoff
+    else:
+        bottom_2_mask = df[&#x27;temp_rank&#x27;] == unique_ranks[-1] # 只有一组排名
+
+    # 3. 模拟 Dance-Off 判决
+    # 规则：在 Bottom 2 中，评委分高的胜出
+    bottom_2_df = df[bottom_2_mask].copy()
+    
+    # 默认状态
+    df[&#x27;dance_off_result&#x27;] = &#x27;Safe&#x27;
+    
+    if len(bottom_2_df) &gt; 0:
+        # 找出评委分较高的那个 (Winner) 和 较低的 (Loser)
+        # idxmax 返回索引
+        try:
+            winner_idx = bottom_2_df[&#x27;total_judge_score&#x27;].idxmax()
+            loser_idx = bottom_2_df[&#x27;total_judge_score&#x27;].idxmin()
+            
+            # 如果是同一个人（例如只有1个人或者分数相同取了第一个），需要处理
+            if len(bottom_2_df) &gt; 1 and winner_idx != loser_idx:
+                df.loc[bottom_2_mask, &#x27;dance_off_result&#x27;] = &#x27;Eliminated&#x27; # 先全标记淘汰
+                df.loc[winner_idx, &#x27;dance_off_result&#x27;] = &#x27;Saved by Dance-Off&#x27; # 赢家复活
+            elif len(bottom_2_df) &gt; 1:
+                 # 平分情况，简单模拟：分数最低的淘汰
+                 df.loc[bottom_2_mask, &#x27;dance_off_result&#x27;] = &#x27;In Danger&#x27;
+        except:
+            pass
+
+    return df
+
+def scheme_C_dynamic_weight(df_week, week_num):
+    &quot;&quot;&quot;
+    方案 C: 动态权重制 (Dynamic Weighting)
+    逻辑：后期评委权重更大。
+    Week 1-6: 50/50
+    Week 7-9: 60/40
+    Week 10+: 70/30 (评委70%)
+    &quot;&quot;&quot;
+    df = df_week.copy()
+    
+    # 确定权重
+    if week_num &lt;= 6:
+        w_judge = 0.5
+    elif week_num &lt;= 9:
+        w_judge = 0.6
+    else:
+        w_judge = 0.7
+        
+    # 计算加权排名分 (Rank Points)
+    # 假设 N 个人，第 1 名得 N 分，第 N 名得 1 分
+    df[&#x27;points_judge&#x27;] = df[&#x27;total_judge_score&#x27;].rank(ascending=True, method=&#x27;min&#x27;) 
+    df[&#x27;points_fan&#x27;] = df[&#x27;est_fan_vote_share&#x27;].rank(ascending=True, method=&#x27;min&#x27;)
+    
+    # 综合得分
+    df[&#x27;score_scheme_C&#x27;] = w_judge * df[&#x27;points_judge&#x27;] + (1 - w_judge) * df[&#x27;points_fan&#x27;]
+    # 排名 (分数越高越好)
+    df[&#x27;rank_scheme_C&#x27;] = calculate_ranks(df, &#x27;score_scheme_C&#x27;, ascending=False)
+    
+    return df
+
+
+# 2. 数据加载与压力测试
+
+
+def run_stress_test(raw_file, est_file):
+    print(&quot;--- 开始关键场景压力测试 ---&quot;)
+    
+    # 1. 加载数据
+    try:
+        # 尝试加载粉丝估算数据
+        df_est = pd.read_csv(est_file)
+        df_est.columns = [c.strip().lower() for c in df_est.columns]
+        
+        # 检查是否包含评委分
+        if &#x27;total_judge_score&#x27; not in df_est.columns:
+            print(&quot;提示：估算表中缺少评委分，正在从 &#x27;预处理后数据.csv&#x27; 合并...&quot;)
+            try:
+                df_long = pd.read_csv(&#x27;预处理后数据.csv&#x27;)
+                df_long.columns = [c.strip().lower() for c in df_long.columns]
+                # 合并
+                df_data = pd.merge(df_est, df_long[[&#x27;season&#x27;,&#x27;week&#x27;,&#x27;contestant&#x27;,&#x27;total_judge_score&#x27;]], 
+                                   on=[&#x27;season&#x27;,&#x27;week&#x27;,&#x27;contestant&#x27;], how=&#x27;left&#x27;)
+            except FileNotFoundError:
+                print(&quot;错误：找不到 &#x27;预处理后数据.csv&#x27;，无法获取评委分。&quot;)
+                return None
+        else:
+            df_data = df_est.copy()
+            
+        # 填充缺失的评委分
+        df_data[&#x27;total_judge_score&#x27;] = df_data[&#x27;total_judge_score&#x27;].fillna(0)
+            
+    except Exception as e:
+        print(f&quot;数据加载失败: {e}&quot;)
+        return None
+
+    # 2. 定义关键案例 
+    cases = [
+        # Case 1: Bobby Bones (S27 W8) - 评委分垫底但晋级
+        # 目标：测试 Scheme A 是否能将他拉入淘汰区
+        {&#x27;season&#x27;: 27, &#x27;week&#x27;: 8, &#x27;name&#x27;: &#x27;Bobby Bones&#x27;, &#x27;desc&#x27;: &#x27;Case 1: The &quot;Bobby Bones&quot; Anomaly&#x27;},
+        
+        # Case 2: Juan Pablo (S27 W8) - 满分/高分被淘汰（或处于危险边缘）
+        # 目标：测试 Scheme B 是否能保护他
+        {&#x27;season&#x27;: 27, &#x27;week&#x27;: 8, &#x27;name&#x27;: &#x27;Juan Pablo Di Pace&#x27;, &#x27;desc&#x27;: &#x27;Case 2: The &quot;Perfect Score&quot; Shock&#x27;},
+        
+        # Case 3: Sean Spicer (S28 W9) - 政治人物刷票
+        # 目标：测试 Scheme C 是否能通过高评委权重压制他
+        {&#x27;season&#x27;: 28, &#x27;week&#x27;: 9, &#x27;name&#x27;: &#x27;Sean Spicer&#x27;, &#x27;desc&#x27;: &#x27;Case 3: The &quot;Political Vote&quot; Effect&#x27;}
+    ]
+    
+    results = []
+    
+    print(f&quot;正在处理 {len(cases)} 个案例...&quot;)
+    
+    for case in cases:
+        s, w, target_person = case[&#x27;season&#x27;], case[&#x27;week&#x27;], case[&#x27;name&#x27;]
+        
+        # 提取当周数据
+        df_week = df_data[(df_data[&#x27;season&#x27;] == s) &amp; (df_data[&#x27;week&#x27;] == w)].copy()
+        
+        if df_week.empty:
+            print(f&quot;警告：未找到 S{s} W{w} 的数据，跳过此案例。&quot;)
+            continue
+            
+        # 检查该选手是否在当周数据中
+        if target_person not in df_week[&#x27;contestant&#x27;].values:
+            print(f&quot;警告：选手 {target_person} 不在 S{s} W{w} 数据中。&quot;)
+            # 尝试模糊匹配名字
+            possible_names = [n for n in df_week[&#x27;contestant&#x27;].unique() if target_person.split()[0] in n]
+            if possible_names:
+                print(f&quot; -&gt; 自动匹配为: {possible_names[0]}&quot;)
+                target_person = possible_names[0]
+            else:
+                continue
+
+        # --- 计算各种排名的基准 ---
+        
+        # 1. 原始排名 (Baseline)
+        # 模拟“排名和”规则：(Judge Rank + Fan Rank) 越小越好
+        df_week[&#x27;rank_j&#x27;] = calculate_ranks(df_week, &#x27;total_judge_score&#x27;, ascending=False)
+        df_week[&#x27;rank_f&#x27;] = calculate_ranks(df_week, &#x27;est_fan_vote_share&#x27;, ascending=False)
+        df_week[&#x27;score_base&#x27;] = df_week[&#x27;rank_j&#x27;] + df_week[&#x27;rank_f&#x27;]
+        df_week[&#x27;rank_base&#x27;] = calculate_ranks(df_week, &#x27;score_base&#x27;, ascending=True)
+
+        # 2. Scheme A: Z-Score
+        df_A = scheme_A_z_score(df_week)
+        rank_A = df_A.loc[df_A[&#x27;contestant&#x27;] == target_person, &#x27;rank_scheme_A&#x27;].values[0]
+        
+        # 3. Scheme B: Dance-Off
+        df_B = scheme_B_dance_off(df_week)
+        status_B = df_B.loc[df_B[&#x27;contestant&#x27;] == target_person, &#x27;dance_off_result&#x27;].values[0]
+        
+        # 4. Scheme C: Dynamic
+        df_C = scheme_C_dynamic_weight(df_week, w)
+        rank_C = df_C.loc[df_C[&#x27;contestant&#x27;] == target_person, &#x27;rank_scheme_C&#x27;].values[0]
+        
+        # 获取原始排名
+        rank_base = df_week.loc[df_week[&#x27;contestant&#x27;] == target_person, &#x27;rank_base&#x27;].values[0]
+        
+        # 获取评委分和粉丝份额（用于展示）
+        j_score = df_week.loc[df_week[&#x27;contestant&#x27;] == target_person, &#x27;total_judge_score&#x27;].values[0]
+        f_share = df_week.loc[df_week[&#x27;contestant&#x27;] == target_person, &#x27;est_fan_vote_share&#x27;].values[0]
+
+        results.append({
+            &#x27;Case Description&#x27;: case[&#x27;desc&#x27;],
+            &#x27;Contestant&#x27;: target_person,
+            &#x27;Season/Week&#x27;: f&quot;S{s} W{w}&quot;,
+            &#x27;Judge Score&#x27;: j_score,
+            &#x27;Fan Share&#x27;: f&quot;{f_share:.1%}&quot;,
+            &#x27;Original Rank&#x27;: rank_base,
+            &#x27;Scheme A (Z-Score) Rank&#x27;: rank_A,
+            &#x27;Scheme C (Dynamic) Rank&#x27;: rank_C,
+            &#x27;Scheme B (Dance-Off) Result&#x27;: status_B
+        })
+        
+    return pd.DataFrame(results)
+
+
+# 3. 可视化绘图
+
+
+def plot_stress_test(df_res):
+    if df_res is None or df_res.empty: return
+
+    # 准备绘图数据 (只对比 Rank 变化的方案)
+    # 我们把 Rank 数据转换成长表格式
+    plot_data = df_res.melt(
+        id_vars=[&#x27;Case Description&#x27;, &#x27;Contestant&#x27;], 
+        value_vars=[&#x27;Original Rank&#x27;, &#x27;Scheme A (Z-Score) Rank&#x27;, &#x27;Scheme C (Dynamic) Rank&#x27;],
+        var_name=&#x27;System&#x27;, value_name=&#x27;Rank&#x27;
+    )
+    
+    # 简化图例名称
+    plot_data[&#x27;System&#x27;] = plot_data[&#x27;System&#x27;].str.replace(&#x27; Rank&#x27;, &#x27;&#x27;)
+    
+    plt.figure(figsize=(12, 6))
+    
+    # 绘制分组条形图
+    # palette: 使用比较专业的颜色组合 (Grey, Red, Blue)
+    colors = {&#x27;Original&#x27;: &#x27;#95a5a6&#x27;, &#x27;Scheme A (Z-Score)&#x27;: &#x27;#e74c3c&#x27;, &#x27;Scheme C (Dynamic)&#x27;: &#x27;#3498db&#x27;}
+    
+    ax = sns.barplot(
+        data=plot_data, 
+        x=&#x27;Case Description&#x27;, 
+        y=&#x27;Rank&#x27;, 
+        hue=&#x27;System&#x27;, 
+        palette=colors
+    )
+    
+    # 在柱子上标数值
+    for container in ax.containers:
+        ax.bar_label(container, fmt=&#x27;%.0f&#x27;, padding=3)
+        
+    # 反转Y轴 (排名1在上面)
+    plt.gca().invert_yaxis()
+    
+    plt.title(&#x27;Stress Test: Performance of New Scoring Systems on Controversial Cases&#x27;, fontsize=14, weight=&#x27;bold&#x27;)
+    plt.ylabel(&#x27;Rank (Lower is Better, 1 = Top)&#x27;, fontsize=12)
+    plt.xlabel(&#x27;&#x27;)
+    plt.legend(title=&#x27;Scoring Logic&#x27;, bbox_to_anchor=(1.05, 1), loc=&#x27;upper left&#x27;)
+    
+    plt.tight_layout()
+    plt.savefig(&#x27;problem4_stress_test.png&#x27;) # 保存图片
+    plt.show()
+    
+
+
+# 执行
+raw_data_file = &#x27;2026_MCM_Problem_C_Data.csv&#x27;
+estimates_file = &#x27;fan_vote_estimates_final.csv&#x27;
+
+df_results = run_stress_test(raw_data_file, estimates_file)
+
+if df_results is not None:
+    print(&quot;\n--- 关键案例评估结果表 ---&quot;)
+    # 调整列顺序以便查看
+    cols = [&#x27;Case Description&#x27;, &#x27;Contestant&#x27;, &#x27;Judge Score&#x27;, &#x27;Fan Share&#x27;, 
+            &#x27;Original Rank&#x27;, &#x27;Scheme A (Z-Score) Rank&#x27;, &#x27;Scheme C (Dynamic) Rank&#x27;, &#x27;Scheme B (Dance-Off) Result&#x27;]
+    print(df_results[cols].to_string(index=False))
+    
+    # 保存CSV供论文使用
+    df_results.to_csv(&#x27;problem4_results_final.csv&#x27;, index=False)
+    
+    # 绘图
+    plot_stress_test(df_results)</pre></details><details><summary>Code cell 2</summary><pre></pre></details><details><summary>Code cell 3</summary><pre></pre></details></html>

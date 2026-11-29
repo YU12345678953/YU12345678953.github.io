@@ -1,0 +1,4 @@
+﻿group,season_range,weeks_compared,weeks_with_difference,difference_percent
+S1–S2 (actual=rank; compare alt=percent),1-2,11,0,0.0
+S3–S27 (actual=percent; compare alt=rank),3-27,194,74,38.144329896907216
+S28–S34 (actual=rank+save; compare alt=percent bottom2 hit),28-34,56,1,1.7857142857142856

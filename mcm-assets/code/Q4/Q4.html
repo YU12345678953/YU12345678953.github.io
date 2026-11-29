@@ -1,0 +1,1871 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Q4.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q4 · Fairness–Suspense Voting-System Design</h1><p>Q4.ipynb</p><details><summary>Code cell 1</summary><pre>import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.stats import spearmanr, rankdata
+
+# =========================
+# User settings
+# =========================
+CSV_PATH = &quot;derive_final_filled.csv&quot;  # &lt;-- change to your file path
+N_SIMS = 10000                                         # Monte Carlo per week
+RANDOM_SEED = 42
+
+# Parameter grid for sigmoid weights w_t = 1/(1+exp(-a*(disp-b)))
+A_GRID = np.array([2, 4, 6, 8, 10, 12])                # steepness
+B_GRID = np.array([0.02, 0.04, 0.06, 0.08, 0.10])      # midpoint (judge dispersion scale; adjust if needed)
+
+# If certainty_std is missing, approximate sigma from CI: (upper-lower)/(2*1.96)
+USE_CI_TO_FILL_STD = True
+
+# Dispersion metric of judge_percent within a week: &quot;sd&quot; or &quot;iqr&quot;
+DISP_METRIC = &quot;sd&quot;
+
+# =========================
+# Helpers
+# =========================
+def sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+def compute_dispersion(judge_percent: np.ndarray, metric=&quot;sd&quot;) -&gt; float:
+    jp = np.asarray(judge_percent, dtype=float)
+    if len(jp) &lt;= 1:
+        return 0.0
+    if metric == &quot;sd&quot;:
+        return float(np.std(jp, ddof=1))
+    elif metric == &quot;iqr&quot;:
+        q75, q25 = np.percentile(jp, [75, 25])
+        return float(q75 - q25)
+    else:
+        raise ValueError(&quot;DISP_METRIC must be &#x27;sd&#x27; or &#x27;iqr&#x27;&quot;)
+
+def sample_vote_shares(mu: np.ndarray, sigma: np.ndarray, rng: np.random.Generator) -&gt; np.ndarray:
+    &quot;&quot;&quot;
+    Approx posterior of vote shares using Normal(mu, sigma), then:
+    - truncate at 0
+    - renormalize to sum to 1
+    &quot;&quot;&quot;
+    mu = np.asarray(mu, dtype=float)
+    sigma = np.asarray(sigma, dtype=float)
+    sigma = np.where(np.isfinite(sigma) &amp; (sigma &gt; 0), sigma, 0.0)
+
+    draws = rng.normal(loc=mu, scale=sigma)
+    draws = np.maximum(draws, 0.0)  # truncate at 0
+
+    s = draws.sum()
+    if s &lt;= 0:
+        # fallback: uniform if everything collapsed to 0
+        return np.ones_like(draws) / len(draws)
+    return draws / s
+
+def elimination_entropy_from_probs(p_elim: np.ndarray, k_elim: int) -&gt; float:
+    &quot;&quot;&quot;
+    If k_elim==1: p_elim sums to 1 (approximately), entropy is standard.
+    If k_elim&gt;1: p_elim sums to k_elim (expected eliminated count), we normalize by k_elim
+                to get a &quot;who gets eliminated&quot; distribution.
+    &quot;&quot;&quot;
+    p = np.asarray(p_elim, dtype=float)
+    if k_elim &lt;= 0:
+        return np.nan
+    q = p / float(k_elim)
+    q = np.clip(q, 0, 1)
+    q = q / (q.sum() + 1e-12)
+    q = np.clip(q, 1e-12, 1.0)
+    return float(-np.sum(q * np.log(q)))
+
+def pareto_frontier(points: np.ndarray):
+    &quot;&quot;&quot;
+    points: array of shape (n,2) with columns [F, U], to be maximized.
+    returns boolean mask indicating Pareto-efficient points (non-dominated).
+    &quot;&quot;&quot;
+    F = points[:, 0]
+    U = points[:, 1]
+    n = len(points)
+    is_eff = np.ones(n, dtype=bool)
+    for i in range(n):
+        if not is_eff[i]:
+            continue
+        # point i is dominated if exists j with Fj&gt;=Fi and Uj&gt;=Ui and at least one strict
+        dominates_i = (F &gt;= F[i]) &amp; (U &gt;= U[i]) &amp; ((F &gt; F[i]) | (U &gt; U[i]))
+        if np.any(dominates_i):
+            is_eff[i] = False
+        else:
+            # point i dominates others
+            dominated_by_i = (F[i] &gt;= F) &amp; (U[i] &gt;= U) &amp; ((F[i] &gt; F) | (U[i] &gt; U))
+            is_eff[dominated_by_i] = False
+            is_eff[i] = True
+    return is_eff
+
+# =========================
+# Load &amp; validate
+# =========================
+df = pd.read_csv(CSV_PATH)
+
+required_cols = [
+    &quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;,
+    &quot;est_fan_vote_share&quot;, &quot;certainty_std&quot;,
+    &quot;ci_lower&quot;, &quot;ci_upper&quot;,
+    &quot;judge_percent&quot;, &quot;judge_rank&quot;,
+    &quot;actual_eliminated&quot;, &quot;is_final_week&quot;
+]
+missing = [c for c in required_cols if c not in df.columns]
+if missing:
+    raise ValueError(f&quot;Missing required columns: {missing}&quot;)
+
+# Clean / types
+df[&quot;season&quot;] = df[&quot;season&quot;].astype(int)
+df[&quot;week&quot;] = df[&quot;week&quot;].astype(int)
+df[&quot;judge_percent&quot;] = pd.to_numeric(df[&quot;judge_percent&quot;], errors=&quot;coerce&quot;)
+df[&quot;judge_rank&quot;] = pd.to_numeric(df[&quot;judge_rank&quot;], errors=&quot;coerce&quot;)
+df[&quot;est_fan_vote_share&quot;] = pd.to_numeric(df[&quot;est_fan_vote_share&quot;], errors=&quot;coerce&quot;)
+df[&quot;certainty_std&quot;] = pd.to_numeric(df[&quot;certainty_std&quot;], errors=&quot;coerce&quot;)
+df[&quot;ci_lower&quot;] = pd.to_numeric(df[&quot;ci_lower&quot;], errors=&quot;coerce&quot;)
+df[&quot;ci_upper&quot;] = pd.to_numeric(df[&quot;ci_upper&quot;], errors=&quot;coerce&quot;)
+
+# Fill missing std from CI if desired
+if USE_CI_TO_FILL_STD:
+    approx_std = (df[&quot;ci_upper&quot;] - df[&quot;ci_lower&quot;]) / (2.0 * 1.96)
+    df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].where(df[&quot;certainty_std&quot;].notna(), approx_std)
+
+# Any remaining missing std -&gt; small epsilon (so simulation doesn&#x27;t break)
+df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].fillna(1e-6)
+
+# Filter out rows missing key values
+df = df.dropna(subset=[&quot;judge_percent&quot;, &quot;judge_rank&quot;, &quot;est_fan_vote_share&quot;])
+
+# =========================
+# Precompute per-week structures
+# =========================
+# Decide k_elim per week from actual_eliminated count (fallback 1 for non-final; 0 for final week)
+week_groups = {}
+for (s, w), g in df.groupby([&quot;season&quot;, &quot;week&quot;]):
+    g = g.copy().reset_index(drop=True)
+    is_final = bool(g[&quot;is_final_week&quot;].iloc[0])
+    k = int(g[&quot;actual_eliminated&quot;].sum()) if &quot;actual_eliminated&quot; in g.columns else 1
+    if is_final:
+        # Usually no elimination in final week (ranking decides winner). We&#x27;ll skip for uncertainty calc.
+        k_elim = 0
+    else:
+        k_elim = k if k &gt; 0 else 1
+
+    # Dispersion of judges this week
+    disp = compute_dispersion(g[&quot;judge_percent&quot;].values, metric=DISP_METRIC)
+
+    week_groups[(s, w)] = {
+        &quot;data&quot;: g,
+        &quot;is_final&quot;: is_final,
+        &quot;k_elim&quot;: k_elim,
+        &quot;disp&quot;: disp
+    }
+
+# =========================
+# Core evaluation for one (a,b)
+# =========================
+def evaluate_system(a: float, b: float, n_sims=N_SIMS, seed=RANDOM_SEED):
+    rng = np.random.default_rng(seed)
+
+    entropies = []
+    fairness_rhos = []
+
+    for (s, w), info in week_groups.items():
+        g = info[&quot;data&quot;]
+        is_final = info[&quot;is_final&quot;]
+        k_elim = info[&quot;k_elim&quot;]
+        disp = info[&quot;disp&quot;]
+
+        # Dynamic weight based on judge dispersion (bounded to [0,1])
+        w_t = sigmoid(a * (disp - b))
+
+        # --- Fairness (deterministic): use mean vote share ---
+        J = g[&quot;judge_percent&quot;].values.astype(float)
+        V_mean = g[&quot;est_fan_vote_share&quot;].values.astype(float)
+        # ensure vote shares sum to 1 (sometimes they won&#x27;t due to estimation noise)
+        V_mean = np.maximum(V_mean, 0.0)
+        V_mean = V_mean / (V_mean.sum() + 1e-12)
+
+        S_det = (1.0 - w_t) * J + w_t * V_mean
+
+        # Convert to ranks (lower rank number = better)
+        # rankdata gives 1..n; we want higher score =&gt; better =&gt; smaller rank
+        det_rank = rankdata(-S_det, method=&quot;average&quot;)
+        judge_rank = g[&quot;judge_rank&quot;].values.astype(float)
+
+        rho = spearmanr(det_rank, judge_rank, nan_policy=&quot;omit&quot;).correlation
+        if np.isfinite(rho):
+            fairness_rhos.append(float(rho))
+
+        # --- Uncertainty: simulate elimination probabilities (skip final weeks) ---
+        if is_final or k_elim &lt;= 0:
+            continue
+
+        mu = g[&quot;est_fan_vote_share&quot;].values.astype(float)
+        #sigma = g[&quot;certainty_std&quot;].values.astype(float)
+        SIGMA_MULT = 2.0  # 1.0, 1.5, 2.0, 3.0 都可以扫一下
+        sigma = g[&quot;certainty_std&quot;].to_numpy(float) * SIGMA_MULT
+
+
+        n = len(g)
+        elim_counts = np.zeros(n, dtype=int)
+
+        for _ in range(n_sims):
+            V = sample_vote_shares(mu, sigma, rng)
+            S = (1.0 - w_t) * J + w_t * V
+
+            # eliminate bottom k by score (lowest S)
+            # If ties: stable argpartition handles; you can randomize ties if you want.
+            idx = np.argpartition(S, k_elim - 1)[:k_elim]
+            elim_counts[idx] += 1
+
+        p_elim = elim_counts / float(n_sims)
+        H = elimination_entropy_from_probs(p_elim, k_elim=k_elim)
+        if np.isfinite(H):
+            entropies.append(H)
+
+    U = float(np.mean(entropies)) if entropies else np.nan
+    F = float(np.mean(fairness_rhos)) if fairness_rhos else np.nan
+    return F, U
+
+# =========================
+# Sweep grid -&gt; Pareto frontier
+# =========================
+results = []
+for a in A_GRID:
+    for b in B_GRID:
+        F, U = evaluate_system(a=float(a), b=float(b))
+        results.append({&quot;a&quot;: float(a), &quot;b&quot;: float(b), &quot;F_fairness&quot;: F, &quot;U_uncertainty&quot;: U})
+
+res_df = pd.DataFrame(results).dropna()
+
+# Identify Pareto-efficient points (maximize both F and U)
+pts = res_df[[&quot;F_fairness&quot;, &quot;U_uncertainty&quot;]].values
+eff_mask = pareto_frontier(pts)
+res_df[&quot;pareto&quot;] = eff_mask
+
+# =========================
+# Plot
+# =========================
+plt.figure()
+plt.scatter(res_df[&quot;F_fairness&quot;], res_df[&quot;U_uncertainty&quot;])
+front = res_df[res_df[&quot;pareto&quot;]].sort_values(&quot;F_fairness&quot;)
+plt.plot(front[&quot;F_fairness&quot;], front[&quot;U_uncertainty&quot;], marker=&quot;o&quot;)
+plt.xlabel(&quot;Fairness / Technical relevance (avg Spearman with judge_rank)&quot;)
+plt.ylabel(&quot;Uncertainty / Suspense (avg elimination entropy)&quot;)
+plt.title(&quot;Pareto frontier over (a,b) dynamic-weight systems&quot;)
+plt.show()
+
+# =========================
+# Print top candidates (choose a knee or add constraints)
+# =========================
+print(&quot;\nPareto-efficient candidates:&quot;)
+print(front[[&quot;a&quot;, &quot;b&quot;, &quot;F_fairness&quot;, &quot;U_uncertainty&quot;]].to_string(index=False))
+
+# Example: choose best uncertainty subject to fairness &gt;= 0.6
+F0 = 0.6
+cand = res_df[res_df[&quot;F_fairness&quot;] &gt;= F0].sort_values(&quot;U_uncertainty&quot;, ascending=False).head(10)
+print(f&quot;\nTop uncertainty with fairness &gt;= {F0}:&quot;)
+print(cand[[&quot;a&quot;, &quot;b&quot;, &quot;F_fairness&quot;, &quot;U_uncertainty&quot;, &quot;pareto&quot;]].to_string(index=False))
+
+# Save results
+res_df.to_csv(&quot;pareto_results_dynamic_weight.csv&quot;, index=False)
+print(&quot;\nSaved: pareto_results_dynamic_weight.csv&quot;)
+</pre></details><details><summary>Code cell 2</summary><pre># ============================================================
+# Pareto Frontier for Voting-System Design (DWTS-style)
+# Two objectives:
+#   F = Technical relevance / Fairness (avg Spearman with judge_rank)
+#   U = Uncertainty / Suspense (avg elimination entropy via Monte Carlo)
+#
+# INPUT: CSV with columns you listed:
+# season, week, contestant, est_fan_vote_share, certainty_std, ci_lower, ci_upper,
+# sim_success_rate, actual_eliminated, is_final_week, rule_used, vote_rank, judge_rank,
+# judge_percent, combined_rank, combined_percent, source
+#
+# OUTPUTS:
+# - pareto_results_dynamic_weight.csv
+# - A Pareto scatter plot + frontier line
+#
+# Progress:
+# - outer tqdm: parameter grid
+# - optional inner tqdm: weeks within each parameter pair
+# ============================================================
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.stats import spearmanr, rankdata
+from tqdm import tqdm
+from itertools import product
+
+# =========================
+# User settings
+# =========================
+CSV_PATH = &quot;derive_final_filled.csv&quot;   # &lt;-- change this
+N_SIMS = 1000                                          # start with 2000; 5000+ if you have time
+RANDOM_SEED = 42
+
+# Parameter grid for sigmoid weights: w_t = 1/(1+exp(-a*(disp-b)))
+A_GRID = np.array([4, 8, 12])                          # steepness
+B_GRID = np.array([0.03, 0.05, 0.07])                  # midpoint (scale depends on judge dispersion)
+
+# If certainty_std missing, approximate sigma from CI: (upper-lower)/(2*1.96)
+USE_CI_TO_FILL_STD = True
+
+# Dispersion metric of judge_percent within a week: &quot;sd&quot; or &quot;iqr&quot;
+DISP_METRIC = &quot;sd&quot;
+
+# Progress toggles
+SHOW_WEEK_PROGRESS = False   # True = nested tqdm for weeks (slower to render, but more feedback)
+
+# Optional: treat weeks with missing/poor sim_success_rate
+# If you want to ignore weeks with very low sim_success_rate, set a threshold (e.g., 0.2).
+FILTER_BY_SIM_SUCCESS = False
+SIM_SUCCESS_MIN = 0.0
+
+# =========================
+# Helpers
+# =========================
+def sigmoid(x: float) -&gt; float:
+    return 1.0 / (1.0 + np.exp(-x))
+
+def compute_dispersion(judge_percent: np.ndarray, metric: str = &quot;sd&quot;) -&gt; float:
+    jp = np.asarray(judge_percent, dtype=float)
+    if len(jp) &lt;= 1:
+        return 0.0
+    if metric == &quot;sd&quot;:
+        return float(np.std(jp, ddof=1))
+    if metric == &quot;iqr&quot;:
+        q75, q25 = np.percentile(jp, [75, 25])
+        return float(q75 - q25)
+    raise ValueError(&quot;DISP_METRIC must be &#x27;sd&#x27; or &#x27;iqr&#x27;&quot;)
+
+def sample_vote_shares(mu: np.ndarray, sigma: np.ndarray, rng: np.random.Generator) -&gt; np.ndarray:
+    &quot;&quot;&quot;
+    Approx vote-share uncertainty via Normal(mu, sigma), then enforce simplex:
+      - truncate at 0
+      - renormalize to sum to 1
+    &quot;&quot;&quot;
+    mu = np.asarray(mu, dtype=float)
+    sigma = np.asarray(sigma, dtype=float)
+    sigma = np.where(np.isfinite(sigma) &amp; (sigma &gt; 0), sigma, 0.0)
+
+    draws = rng.normal(loc=mu, scale=sigma)
+    draws = np.maximum(draws, 0.0)
+
+    s = draws.sum()
+    if s &lt;= 0:
+        return np.ones_like(draws) / len(draws)
+    return draws / s
+
+def elimination_entropy_from_probs(p_elim: np.ndarray, k_elim: int) -&gt; float:
+    &quot;&quot;&quot;
+    If k_elim==1, p_elim sums ~1 -&gt; standard entropy.
+    If k_elim&gt;1, p_elim sums ~k_elim -&gt; normalize by k_elim to form a distribution.
+    &quot;&quot;&quot;
+    if k_elim &lt;= 0:
+        return np.nan
+    p = np.asarray(p_elim, dtype=float)
+    q = p / float(k_elim)
+    q = np.clip(q, 1e-12, None)
+    q = q / q.sum()
+    return float(-np.sum(q * np.log(q)))
+
+def pareto_frontier(points: np.ndarray) -&gt; np.ndarray:
+    &quot;&quot;&quot;
+    points: (n,2) columns [F, U], maximize both.
+    returns boolean mask indicating Pareto-efficient points.
+    &quot;&quot;&quot;
+    F = points[:, 0]
+    U = points[:, 1]
+    n = len(points)
+    is_eff = np.ones(n, dtype=bool)
+
+    for i in range(n):
+        if not is_eff[i]:
+            continue
+        dominated = (F &gt;= F[i]) &amp; (U &gt;= U[i]) &amp; ((F &gt; F[i]) | (U &gt; U[i]))
+        if np.any(dominated):
+            is_eff[i] = False
+        else:
+            dominates_others = (F[i] &gt;= F) &amp; (U[i] &gt;= U) &amp; ((F[i] &gt; F) | (U[i] &gt; U))
+            is_eff[dominates_others] = False
+            is_eff[i] = True
+    return is_eff
+
+# =========================
+# Load &amp; validate
+# =========================
+df = pd.read_csv(CSV_PATH)
+
+required_cols = [
+    &quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;,
+    &quot;est_fan_vote_share&quot;, &quot;certainty_std&quot;,
+    &quot;ci_lower&quot;, &quot;ci_upper&quot;,
+    &quot;actual_eliminated&quot;, &quot;is_final_week&quot;,
+    &quot;judge_percent&quot;, &quot;judge_rank&quot;
+]
+missing = [c for c in required_cols if c not in df.columns]
+if missing:
+    raise ValueError(f&quot;Missing required columns: {missing}&quot;)
+
+# Types &amp; cleaning
+df[&quot;season&quot;] = pd.to_numeric(df[&quot;season&quot;], errors=&quot;coerce&quot;).astype(&quot;Int64&quot;)
+df[&quot;week&quot;] = pd.to_numeric(df[&quot;week&quot;], errors=&quot;coerce&quot;).astype(&quot;Int64&quot;)
+
+for c in [&quot;judge_percent&quot;, &quot;judge_rank&quot;, &quot;est_fan_vote_share&quot;, &quot;certainty_std&quot;, &quot;ci_lower&quot;, &quot;ci_upper&quot;]:
+    df[c] = pd.to_numeric(df[c], errors=&quot;coerce&quot;)
+
+# Fill missing std from CI
+if USE_CI_TO_FILL_STD:
+    approx_std = (df[&quot;ci_upper&quot;] - df[&quot;ci_lower&quot;]) / (2.0 * 1.96)
+    df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].where(df[&quot;certainty_std&quot;].notna(), approx_std)
+
+df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].fillna(1e-6)
+
+# Optional filter by sim_success_rate if present and enabled
+if FILTER_BY_SIM_SUCCESS and &quot;sim_success_rate&quot; in df.columns:
+    df[&quot;sim_success_rate&quot;] = pd.to_numeric(df[&quot;sim_success_rate&quot;], errors=&quot;coerce&quot;).fillna(1.0)
+    df = df[df[&quot;sim_success_rate&quot;] &gt;= SIM_SUCCESS_MIN].copy()
+
+# Drop rows missing core values
+df = df.dropna(subset=[&quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;, &quot;judge_percent&quot;, &quot;judge_rank&quot;, &quot;est_fan_vote_share&quot;]).copy()
+df[&quot;season&quot;] = df[&quot;season&quot;].astype(int)
+df[&quot;week&quot;] = df[&quot;week&quot;].astype(int)
+
+# Ensure boolean-ish columns
+# actual_eliminated can be 0/1 or True/False
+df[&quot;actual_eliminated&quot;] = df[&quot;actual_eliminated&quot;].astype(int)
+df[&quot;is_final_week&quot;] = df[&quot;is_final_week&quot;].astype(bool)
+
+# =========================
+# Precompute per-week structures
+# =========================
+week_groups = {}
+for (s, w), g in df.groupby([&quot;season&quot;, &quot;week&quot;], sort=True):
+    g = g.copy().reset_index(drop=True)
+
+    is_final = bool(g[&quot;is_final_week&quot;].iloc[0])
+
+    # number eliminated this week (from data)
+    k = int(g[&quot;actual_eliminated&quot;].sum())
+    if is_final:
+        k_elim = 0  # skip uncertainty on final week
+    else:
+        k_elim = k if k &gt; 0 else 1  # if data says 0 but not final, assume 1 (safe fallback)
+
+    disp = compute_dispersion(g[&quot;judge_percent&quot;].values, metric=DISP_METRIC)
+
+    week_groups[(s, w)] = {
+        &quot;data&quot;: g,
+        &quot;is_final&quot;: is_final,
+        &quot;k_elim&quot;: k_elim,
+        &quot;disp&quot;: disp
+    }
+
+if not week_groups:
+    raise ValueError(&quot;No (season, week) groups found after cleaning. Check your CSV/path.&quot;)
+
+# =========================
+# Core evaluation for one (a,b)
+# =========================
+def evaluate_system(a: float, b: float, n_sims: int, seed: int, show_week_progress: bool):
+    rng = np.random.default_rng(seed)
+
+    entropies = []
+    fairness_rhos = []
+
+    items = list(week_groups.items())
+    it = tqdm(items, desc=f&quot;Weeks (a={a}, b={b})&quot;, leave=False) if show_week_progress else items
+
+    for (s, w), info in it:
+        g = info[&quot;data&quot;]
+        is_final = info[&quot;is_final&quot;]
+        k_elim = info[&quot;k_elim&quot;]
+        disp = info[&quot;disp&quot;]
+
+        # Dynamic weight for fan votes
+        w_t = sigmoid(a * (disp - b))
+
+        # ---------- Fairness ----------
+        J = g[&quot;judge_percent&quot;].values.astype(float)
+
+        V_mean = g[&quot;est_fan_vote_share&quot;].values.astype(float)
+        V_mean = np.maximum(V_mean, 0.0)
+        V_mean = V_mean / (V_mean.sum() + 1e-12)
+
+        S_det = (1.0 - w_t) * J + w_t * V_mean
+        det_rank = rankdata(-S_det, method=&quot;average&quot;)     # higher score =&gt; better (lower rank number)
+        judge_rank = g[&quot;judge_rank&quot;].values.astype(float)
+
+        rho = spearmanr(det_rank, judge_rank, nan_policy=&quot;omit&quot;).correlation
+        if np.isfinite(rho):
+            fairness_rhos.append(float(rho))
+
+        # ---------- Uncertainty (skip final weeks) ----------
+        if is_final or k_elim &lt;= 0:
+            continue
+
+        mu = g[&quot;est_fan_vote_share&quot;].values.astype(float)
+        sigma = g[&quot;certainty_std&quot;].values.astype(float)
+
+        n = len(g)
+        elim_counts = np.zeros(n, dtype=int)
+
+        # Monte Carlo simulations
+        for _ in range(n_sims):
+            V = sample_vote_shares(mu, sigma, rng)
+            S = (1.0 - w_t) * J + w_t * V
+
+            # eliminate bottom k by score (lowest S)
+            idx = np.argpartition(S, k_elim - 1)[:k_elim]
+            elim_counts[idx] += 1
+
+        p_elim = elim_counts / float(n_sims)
+        H = elimination_entropy_from_probs(p_elim, k_elim=k_elim)
+        if np.isfinite(H):
+            entropies.append(H)
+
+    U = float(np.mean(entropies)) if entropies else np.nan
+    F = float(np.mean(fairness_rhos)) if fairness_rhos else np.nan
+    return F, U
+
+# =========================
+# Sweep grid -&gt; results
+# =========================
+param_grid = list(product(A_GRID, B_GRID))
+
+results = []
+outer = tqdm(param_grid, desc=&quot;Sweeping (a,b) systems&quot;)
+
+for a, b in outer:
+    F, U = evaluate_system(
+        a=float(a),
+        b=float(b),
+        n_sims=N_SIMS,
+        seed=RANDOM_SEED,
+        show_week_progress=SHOW_WEEK_PROGRESS
+    )
+    results.append({&quot;a&quot;: float(a), &quot;b&quot;: float(b), &quot;F_fairness&quot;: F, &quot;U_uncertainty&quot;: U})
+
+res_df = pd.DataFrame(results).dropna()
+
+if res_df.empty:
+    raise ValueError(&quot;All results are NaN after evaluation. Check data columns and values.&quot;)
+
+# Pareto-efficient points
+pts = res_df[[&quot;F_fairness&quot;, &quot;U_uncertainty&quot;]].values
+eff_mask = pareto_frontier(pts)
+res_df[&quot;pareto&quot;] = eff_mask
+
+# =========================
+# Plot
+# =========================
+plt.figure()
+plt.scatter(res_df[&quot;F_fairness&quot;], res_df[&quot;U_uncertainty&quot;])
+front = res_df[res_df[&quot;pareto&quot;]].sort_values(&quot;F_fairness&quot;)
+plt.plot(front[&quot;F_fairness&quot;], front[&quot;U_uncertainty&quot;], marker=&quot;o&quot;)
+plt.xlabel(&quot;Fairness / Technical relevance (avg Spearman with judge_rank)&quot;)
+plt.ylabel(&quot;Uncertainty / Suspense (avg elimination entropy)&quot;)
+plt.title(&quot;Pareto frontier over dynamic-weight systems&quot;)
+plt.show()
+
+# =========================
+# Print &amp; save
+# =========================
+print(&quot;\nPareto-efficient candidates (sorted by fairness):&quot;)
+print(front[[&quot;a&quot;, &quot;b&quot;, &quot;F_fairness&quot;, &quot;U_uncertainty&quot;]].to_string(index=False))
+
+# Example: choose best uncertainty subject to fairness &gt;= threshold
+F0 = 0.60
+cand = res_df[res_df[&quot;F_fairness&quot;] &gt;= F0].sort_values(&quot;U_uncertainty&quot;, ascending=False).head(10)
+print(f&quot;\nTop uncertainty with fairness &gt;= {F0}:&quot;)
+print(cand[[&quot;a&quot;, &quot;b&quot;, &quot;F_fairness&quot;, &quot;U_uncertainty&quot;, &quot;pareto&quot;]].to_string(index=False))
+
+OUT_PATH = &quot;pareto_results_dynamic_weight.csv&quot;
+res_df.to_csv(OUT_PATH, index=False)
+print(f&quot;\nSaved: {OUT_PATH}&quot;)
+
+# =========================
+# Quick runtime tips (change these and re-run)
+# =========================
+# 1) Start fast:
+#    N_SIMS = 2000
+#    A_GRID = [4, 8, 12]
+#    B_GRID = [0.03, 0.05, 0.07]
+# 2) If you have time later:
+#    N_SIMS = 5000 or 10000
+# 3) If weights all collapse to ~0 or ~1:
+#    adjust B_GRID to match your judge dispersion scale.
+</pre></details><details><summary>Code cell 3</summary><pre>import numpy as np
+import pandas as pd
+
+# =========================
+# Config
+# =========================
+INPUT_CSV = &quot;derive_final_filled.csv&quot;
+OUT_PANEL = &quot;df_panel_ready.csv&quot;
+OUT_WEEK  = &quot;df_week.csv&quot;
+
+# 小的数值下限，避免除零/全常数带来的数值问题
+EPS = 1e-12
+MIN_STD = 1e-6  # certainty_std 的最小下限（避免 0 导致模拟退化）
+
+# =========================
+# Helpers
+# =========================
+def coerce_numeric(df, cols):
+    &quot;&quot;&quot;Force columns to numeric (float), invalid -&gt; NaN.&quot;&quot;&quot;
+    for c in cols:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors=&quot;coerce&quot;)
+    return df
+
+def compute_std_from_ci(ci_lower, ci_upper):
+    &quot;&quot;&quot;
+    Normal approx: CI = mean +/- 1.96*std  (for 95% CI)
+    std ≈ (upper - lower) / (2*1.96)
+    &quot;&quot;&quot;
+    return (ci_upper - ci_lower) / (2.0 * 1.96)
+
+def within_week_nunique(df, group_cols, col):
+    return df.groupby(group_cols)[col].transform(&quot;nunique&quot;)
+
+def compute_Y_from_pos(pos, n):
+    &quot;&quot;&quot;
+    Yi = 1 - (pos - 1)/(n - 1)
+    handle n&lt;=1 gracefully.
+    &quot;&quot;&quot;
+    denom = (n - 1).astype(float)
+    y = 1.0 - (pos.astype(float) - 1.0) / denom.replace({0.0: np.nan})
+    # 若 n==1（理论上不会），给 1.0
+    y = y.fillna(1.0)
+    # 数值安全：clip 到 [0,1]
+    return y.clip(0.0, 1.0)
+
+# =========================
+# Load
+# =========================
+df = pd.read_csv(INPUT_CSV)
+
+expected_cols = [
+    &quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;,&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;ci_lower&quot;,&quot;ci_upper&quot;,
+    &quot;sim_success_rate&quot;,&quot;actual_eliminated&quot;,&quot;is_final_week&quot;,&quot;rule_used&quot;,
+    &quot;vote_rank&quot;,&quot;judge_rank&quot;,&quot;judge_percent&quot;,&quot;combined_rank&quot;,&quot;combined_percent&quot;,&quot;source&quot;
+]
+missing = [c for c in expected_cols if c not in df.columns]
+if missing:
+    raise ValueError(f&quot;Missing expected columns: {missing}&quot;)
+
+# Basic type cleanup
+df[&quot;season&quot;] = pd.to_numeric(df[&quot;season&quot;], errors=&quot;coerce&quot;).astype(&quot;Int64&quot;)
+df[&quot;week&quot;]   = pd.to_numeric(df[&quot;week&quot;], errors=&quot;coerce&quot;).astype(&quot;Int64&quot;)
+df[&quot;contestant&quot;] = df[&quot;contestant&quot;].astype(str)
+
+num_cols = [
+    &quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;ci_lower&quot;,&quot;ci_upper&quot;,
+    &quot;sim_success_rate&quot;,&quot;vote_rank&quot;,&quot;judge_rank&quot;,&quot;judge_percent&quot;,
+    &quot;combined_rank&quot;,&quot;combined_percent&quot;
+]
+df = coerce_numeric(df, num_cols)
+
+# Ensure boolean-ish columns
+# actual_eliminated / is_final_week may be 0/1, True/False, or strings.
+df[&quot;actual_eliminated&quot;] = df[&quot;actual_eliminated&quot;].astype(str).str.lower().map(
+    {&quot;true&quot;: True, &quot;false&quot;: False, &quot;1&quot;: True, &quot;0&quot;: False}
+).fillna(df[&quot;actual_eliminated&quot;]).astype(&quot;bool&quot;, errors=&quot;ignore&quot;)
+
+df[&quot;is_final_week&quot;] = df[&quot;is_final_week&quot;].astype(str).str.lower().map(
+    {&quot;true&quot;: True, &quot;false&quot;: False, &quot;1&quot;: True, &quot;0&quot;: False}
+).fillna(df[&quot;is_final_week&quot;]).astype(&quot;bool&quot;, errors=&quot;ignore&quot;)
+
+# =========================
+# 1) De-duplicate: one row per (season, week, contestant)
+# =========================
+before = len(df)
+df = df.sort_values([&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;]).drop_duplicates(
+    subset=[&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;], keep=&quot;first&quot;
+).reset_index(drop=True)
+after = len(df)
+if after &lt; before:
+    print(f&quot;[INFO] Dropped duplicates: {before - after}&quot;)
+
+# =========================
+# 2) Add n_sw (within-week contestant count)
+# =========================
+df[&quot;n_sw&quot;] = within_week_nunique(df, [&quot;season&quot;,&quot;week&quot;], &quot;contestant&quot;).astype(int)
+
+# =========================
+# 3) Build judge comparable scale Y_judge_norm using your formula
+#    Yi = 1 - (pos - 1)/(n - 1)
+# where pos is implied position. Here we use judge_rank as pos_judge.
+# =========================
+# If judge_rank has missing values, we can reconstruct from judge_percent as fallback.
+# judge_rank should be 1=best. If missing, rank judge_percent descending to get position.
+missing_judge_rank = df[&quot;judge_rank&quot;].isna().sum()
+if missing_judge_rank &gt; 0:
+    print(f&quot;[WARN] judge_rank has {missing_judge_rank} missing values. Recomputing pos_judge from judge_percent for those rows.&quot;)
+    # rank judge_percent descending within week
+    pos_from_pct = (
+        df.groupby([&quot;season&quot;,&quot;week&quot;])[&quot;judge_percent&quot;]
+          .rank(ascending=False, method=&quot;average&quot;)
+    )
+    df[&quot;pos_judge&quot;] = df[&quot;judge_rank&quot;].copy()
+    df.loc[df[&quot;pos_judge&quot;].isna(), &quot;pos_judge&quot;] = pos_from_pct[df[&quot;pos_judge&quot;].isna()]
+else:
+    df[&quot;pos_judge&quot;] = df[&quot;judge_rank&quot;]
+
+df[&quot;Y_judge_norm&quot;] = compute_Y_from_pos(df[&quot;pos_judge&quot;], df[&quot;n_sw&quot;])
+
+# =========================
+# 4) Certainty std cleanup: ensure certainty_std exists and is reasonable
+# =========================
+# 4.1 clip mu (vote share mean) into [0,1]
+df[&quot;est_fan_vote_share&quot;] = df[&quot;est_fan_vote_share&quot;].clip(0.0, 1.0)
+
+# 4.2 if certainty_std missing or &lt;=0, try to infer from CI
+bad_std = df[&quot;certainty_std&quot;].isna() | (df[&quot;certainty_std&quot;] &lt;= 0)
+if bad_std.any():
+    inferred = compute_std_from_ci(df.loc[bad_std, &quot;ci_lower&quot;], df.loc[bad_std, &quot;ci_upper&quot;])
+    df.loc[bad_std, &quot;certainty_std&quot;] = inferred
+    print(f&quot;[INFO] Replaced missing/&lt;=0 certainty_std using CI for {bad_std.sum()} rows.&quot;)
+
+# 4.3 still missing? fill with within-week median; still missing? global median; finally MIN_STD
+still_bad = df[&quot;certainty_std&quot;].isna() | (df[&quot;certainty_std&quot;] &lt;= 0)
+if still_bad.any():
+    # within-week median
+    week_median = df.groupby([&quot;season&quot;,&quot;week&quot;])[&quot;certainty_std&quot;].transform(&quot;median&quot;)
+    df.loc[still_bad, &quot;certainty_std&quot;] = week_median[still_bad]
+    still_bad = df[&quot;certainty_std&quot;].isna() | (df[&quot;certainty_std&quot;] &lt;= 0)
+    if still_bad.any():
+        global_median = df[&quot;certainty_std&quot;].median(skipna=True)
+        df.loc[still_bad, &quot;certainty_std&quot;] = global_median
+        still_bad = df[&quot;certainty_std&quot;].isna() | (df[&quot;certainty_std&quot;] &lt;= 0)
+
+# 4.4 enforce a minimum std
+df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].clip(lower=MIN_STD)
+
+# =========================
+# 5) Create df_week: weekly aggregates for dynamic weight &amp; diagnostics
+# =========================
+df_week = (
+    df.groupby([&quot;season&quot;,&quot;week&quot;], as_index=False)
+      .agg(
+          n_sw=(&quot;contestant&quot;,&quot;nunique&quot;),
+          is_final_week=(&quot;is_final_week&quot;,&quot;max&quot;),
+          delta_t_judge_percent=(&quot;judge_percent&quot;,&quot;std&quot;),
+          delta_t_Y_judge_norm=(&quot;Y_judge_norm&quot;,&quot;std&quot;),
+          sim_success_rate_mean=(&quot;sim_success_rate&quot;,&quot;mean&quot;)
+      )
+)
+
+# std can be NaN if only 1 contestant; set to 0
+df_week[&quot;delta_t_judge_percent&quot;] = df_week[&quot;delta_t_judge_percent&quot;].fillna(0.0)
+df_week[&quot;delta_t_Y_judge_norm&quot;]  = df_week[&quot;delta_t_Y_judge_norm&quot;].fillna(0.0)
+
+# =========================
+# 6) Save outputs
+# =========================
+# panel ready: keep everything plus new columns
+panel_cols = [
+    &quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;,
+    &quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;ci_lower&quot;,&quot;ci_upper&quot;,
+    &quot;sim_success_rate&quot;,&quot;actual_eliminated&quot;,&quot;is_final_week&quot;,&quot;rule_used&quot;,
+    &quot;vote_rank&quot;,&quot;judge_rank&quot;,&quot;judge_percent&quot;,&quot;combined_rank&quot;,&quot;combined_percent&quot;,&quot;source&quot;,
+    &quot;n_sw&quot;,&quot;pos_judge&quot;,&quot;Y_judge_norm&quot;
+]
+df_panel_ready = df[panel_cols].copy()
+
+df_panel_ready.to_csv(OUT_PANEL, index=False)
+df_week.to_csv(OUT_WEEK, index=False)
+
+print(&quot;\n[DONE] Wrote:&quot;)
+print(f&quot; - {OUT_PANEL}  (rows={len(df_panel_ready)}, cols={len(df_panel_ready.columns)})&quot;)
+print(f&quot; - {OUT_WEEK}   (rows={len(df_week)}, cols={len(df_week.columns)})&quot;)
+
+# =========================
+# 7) Quick sanity checks
+# =========================
+# Y range
+print(&quot;\n[CHECK] Y_judge_norm range:&quot;, float(df_panel_ready[&quot;Y_judge_norm&quot;].min()), &quot;to&quot;, float(df_panel_ready[&quot;Y_judge_norm&quot;].max()))
+# n_sw range
+print(&quot;[CHECK] n_sw range:&quot;, int(df_panel_ready[&quot;n_sw&quot;].min()), &quot;to&quot;, int(df_panel_ready[&quot;n_sw&quot;].max()))
+# any remaining NaNs in key columns
+key_cols = [&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;pos_judge&quot;,&quot;Y_judge_norm&quot;,&quot;judge_percent&quot;]
+na_counts = df_panel_ready[key_cols].isna().sum()
+print(&quot;\n[CHECK] NaN counts in key columns:\n&quot;, na_counts)
+</pre></details><details><summary>Code cell 4</summary><pre>import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr, rankdata
+
+# ==========================================================
+# Inputs / Outputs
+# ==========================================================
+PANEL_CSV = &quot;df_panel_ready.csv&quot;
+WEEK_CSV  = &quot;df_week.csv&quot;
+
+OUT_SYSTEMS = &quot;df_systems.csv&quot;
+OUT_WEEKMET = &quot;df_week_metrics.csv&quot;
+OUT_PARETO  = &quot;df_pareto.csv&quot;
+
+# ==========================================================
+# Sweep settings
+# ==========================================================
+N_SIMS = 5000     # Monte Carlo per week
+BOTTOM_K = 1       # bottom-k eliminated each non-final week
+SEED = 42
+
+# Grid for (a,b) in w_t = sigmoid(a*(delta_t - b))
+A_VALUES = [0.5, 1, 2, 4, 8]
+B_VALUES = [0.01, 0.03, 0.06, 0.10, 0.15, 0.20]
+
+# Use which delta_t
+DELTA_COL = &quot;delta_t_judge_percent&quot;  # from df_week.csv; alternative: delta_t_Y_judge_norm
+
+# ==========================================================
+# Utilities
+# ==========================================================
+def sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+def normalize_simplex(v):
+    &quot;&quot;&quot;Clip at 0 and renormalize to sum 1; if all zeros -&gt; uniform.&quot;&quot;&quot;
+    v = np.asarray(v, dtype=float)
+    v = np.maximum(0.0, v)
+    s = v.sum()
+    if s &lt;= 0:
+        return np.ones_like(v) / len(v)
+    return v / s
+
+def simulate_vote_shares(mu, sigma, n_sims, rng):
+    &quot;&quot;&quot;
+    Draw ~ N(mu, sigma), clip at 0, renormalize to simplex (sum=1), repeat n_sims.
+    Returns: (n_sims, n)
+    &quot;&quot;&quot;
+    mu = np.asarray(mu, dtype=float)
+    sigma = np.asarray(sigma, dtype=float)
+
+    draws = rng.normal(loc=mu[None, :], scale=sigma[None, :], size=(n_sims, len(mu)))
+    draws = np.maximum(0.0, draws)
+    sums = draws.sum(axis=1, keepdims=True)
+
+    # handle rare all-zero rows
+    zero_rows = (sums[:, 0] &lt;= 0)
+    if np.any(zero_rows):
+        draws[zero_rows, :] = 1.0
+        sums[zero_rows, :] = draws[zero_rows, :].sum(axis=1, keepdims=True)
+
+    return draws / sums
+
+def elimination_probs_from_scores(S_sims, bottom_k=1):
+    &quot;&quot;&quot;
+    S_sims: (n_sims, n), larger is better.
+    Return p_elim: (n,) probability each contestant is eliminated (frequency in bottom_k).
+    &quot;&quot;&quot;
+    n_sims, n = S_sims.shape
+    # get indices of bottom_k smallest for each simulation
+    idx = np.argpartition(S_sims, kth=bottom_k-1, axis=1)[:, :bottom_k]  # (n_sims, bottom_k)
+    flat = idx.reshape(-1)
+    counts = np.bincount(flat, minlength=n).astype(float)
+    return counts / n_sims
+
+def entropy(p):
+    &quot;&quot;&quot;Natural-log entropy of a probability vector.&quot;&quot;&quot;
+    p = np.asarray(p, dtype=float)
+    s = p.sum()
+    if s &lt;= 0:
+        return np.nan
+    p = p / s
+    p = np.clip(p, 1e-15, 1.0)
+    return float(-np.sum(p * np.log(p)))
+
+def spearman_week(S_mean, judge_rank):
+    &quot;&quot;&quot;
+    Spearman correlation between rule-implied positions and judge positions.
+    - S_mean larger is better -&gt; position 1 is best
+    - judge_rank already: 1 is best
+    &quot;&quot;&quot;
+    S_mean = np.asarray(S_mean, dtype=float)
+    judge_rank = np.asarray(judge_rank, dtype=float)
+
+    # convert S_mean to positions (1 best)
+    pos_rule = rankdata(-S_mean, method=&quot;average&quot;)
+
+    # if constant -&gt; undefined
+    if np.allclose(pos_rule, pos_rule[0]) or np.allclose(judge_rank, judge_rank[0]):
+        return np.nan
+
+    return float(spearmanr(pos_rule, judge_rank, nan_policy=&quot;omit&quot;).correlation)
+
+def pareto_mask_maximize(x, y):
+    &quot;&quot;&quot;
+    Return boolean mask of Pareto-efficient points maximizing both x and y.
+    &quot;&quot;&quot;
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n = len(x)
+    keep = np.ones(n, dtype=bool)
+    for i in range(n):
+        if not keep[i]:
+            continue
+        dominated = (x &gt;= x[i]) &amp; (y &gt;= y[i]) &amp; ((x &gt; x[i]) | (y &gt; y[i]))
+        if np.any(dominated):
+            keep[i] = False
+    return keep
+
+# ==========================================================
+# Load &amp; Validate
+# ==========================================================
+df_panel = pd.read_csv(PANEL_CSV)
+df_week  = pd.read_csv(WEEK_CSV)
+
+# Required columns in panel
+req_panel = [
+    &quot;season&quot;, &quot;week&quot;, &quot;contestant&quot;,
+    &quot;est_fan_vote_share&quot;, &quot;certainty_std&quot;,
+    &quot;judge_rank&quot;, &quot;Y_judge_norm&quot;,
+    &quot;is_final_week&quot;
+]
+missing = [c for c in req_panel if c not in df_panel.columns]
+if missing:
+    raise ValueError(f&quot;Missing columns in {PANEL_CSV}: {missing}&quot;)
+
+# Required columns in week
+req_week = [&quot;season&quot;, &quot;week&quot;, &quot;n_sw&quot;, DELTA_COL, &quot;is_final_week&quot;]
+missing_w = [c for c in req_week if c not in df_week.columns]
+if missing_w:
+    raise ValueError(f&quot;Missing columns in {WEEK_CSV}: {missing_w}&quot;)
+
+# Coerce types (robust)
+df_panel[&quot;season&quot;] = pd.to_numeric(df_panel[&quot;season&quot;], errors=&quot;coerce&quot;).astype(int)
+df_panel[&quot;week&quot;]   = pd.to_numeric(df_panel[&quot;week&quot;], errors=&quot;coerce&quot;).astype(int)
+df_panel[&quot;contestant&quot;] = df_panel[&quot;contestant&quot;].astype(str)
+
+for c in [&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;judge_rank&quot;,&quot;Y_judge_norm&quot;]:
+    df_panel[c] = pd.to_numeric(df_panel[c], errors=&quot;coerce&quot;)
+
+# bool-ish
+df_panel[&quot;is_final_week&quot;] = df_panel[&quot;is_final_week&quot;].astype(bool)
+
+df_week[&quot;season&quot;] = pd.to_numeric(df_week[&quot;season&quot;], errors=&quot;coerce&quot;).astype(int)
+df_week[&quot;week&quot;]   = pd.to_numeric(df_week[&quot;week&quot;], errors=&quot;coerce&quot;).astype(int)
+df_week[&quot;is_final_week&quot;] = df_week[&quot;is_final_week&quot;].astype(bool)
+df_week[DELTA_COL] = pd.to_numeric(df_week[DELTA_COL], errors=&quot;coerce&quot;).fillna(0.0)
+
+# Deduplicate panel rows (one row per season-week-contestant)
+df_panel = (df_panel.sort_values([&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;])
+                   .drop_duplicates([&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;], keep=&quot;first&quot;)
+                   .reset_index(drop=True))
+
+# Recompute n_sw in panel (do NOT trust file)
+df_panel[&quot;n_sw&quot;] = df_panel.groupby([&quot;season&quot;,&quot;week&quot;])[&quot;contestant&quot;].transform(&quot;nunique&quot;).astype(int)
+
+# Bring delta_t into panel (many-to-one merge)
+df = df_panel.merge(
+    df_week[[&quot;season&quot;,&quot;week&quot;,DELTA_COL]],
+    on=[&quot;season&quot;,&quot;week&quot;],
+    how=&quot;left&quot;,
+    validate=&quot;many_to_one&quot;
+)
+df[DELTA_COL] = df[DELTA_COL].fillna(0.0)
+
+# Filter out broken rows
+df = df.dropna(subset=[&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;judge_rank&quot;,&quot;Y_judge_norm&quot;]).copy()
+df[&quot;est_fan_vote_share&quot;] = df[&quot;est_fan_vote_share&quot;].clip(0.0, 1.0)
+df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].clip(lower=1e-6)
+df[&quot;Y_judge_norm&quot;] = df[&quot;Y_judge_norm&quot;].clip(0.0, 1.0)
+
+# ==========================================================
+# Build week groups
+# ==========================================================
+week_groups = []
+for (s, w), g in df.groupby([&quot;season&quot;,&quot;week&quot;], sort=False):
+    n = int(g[&quot;n_sw&quot;].iloc[0])
+    if n &lt; 2:
+        continue
+    is_final = bool(g[&quot;is_final_week&quot;].iloc[0])
+    delta_t = float(g[DELTA_COL].iloc[0])
+
+    # Ensure stable ordering inside week
+    g = g.sort_values(&quot;contestant&quot;).reset_index(drop=True)
+
+    week_groups.append((s, w, g, n, is_final, delta_t))
+
+print(f&quot;[INFO] Week groups ready: {len(week_groups)}&quot;)
+
+# ==========================================================
+# Sweep (a,b) systems
+# ==========================================================
+rng = np.random.default_rng(SEED)
+
+systems = []
+week_metrics = []
+
+for a in A_VALUES:
+    for b in B_VALUES:
+        system_id = f&quot;sigmoid_a{a}_b{b}&quot;
+        Hs, rhos = [], []
+        used_U, used_F = 0, 0
+        total_weeks = 0
+
+        for s, w, g, n, is_final, delta_t in week_groups:
+            total_weeks += 1
+            w_t = float(sigmoid(a * (delta_t - b)))
+
+            # vectors
+            mu = g[&quot;est_fan_vote_share&quot;].to_numpy(float)
+            sigma = g[&quot;certainty_std&quot;].to_numpy(float)
+            J = g[&quot;Y_judge_norm&quot;].to_numpy(float)
+            judge_rank = g[&quot;judge_rank&quot;].to_numpy(float)
+
+            # ---- Fairness: deterministic weekly Spearman using mean rule score ----
+            V_mean = normalize_simplex(mu)
+            S_mean = (1.0 - w_t) * J + w_t * V_mean
+
+            rho_t = spearman_week(S_mean, judge_rank)
+            if np.isfinite(rho_t):
+                rhos.append(rho_t)
+                used_F += 1
+
+            # ---- Suspense: only non-final weeks ----
+            H_t = np.nan
+            if not is_final:
+                V_sims = simulate_vote_shares(mu, sigma, N_SIMS, rng)
+                S_sims = (1.0 - w_t) * J[None, :] + w_t * V_sims
+                p_elim = elimination_probs_from_scores(S_sims, bottom_k=BOTTOM_K)
+                H_t = entropy(p_elim)
+                if np.isfinite(H_t):
+                    Hs.append(H_t)
+                    used_U += 1
+
+            week_metrics.append({
+                &quot;system_id&quot;: system_id,
+                &quot;a&quot;: a, &quot;b&quot;: b,
+                &quot;season&quot;: s, &quot;week&quot;: w,
+                &quot;n_sw&quot;: n,
+                &quot;is_final_week&quot;: is_final,
+                &quot;delta_t&quot;: delta_t,
+                &quot;w_t&quot;: w_t,
+                &quot;rho_t&quot;: rho_t,
+                &quot;H_t&quot;: H_t
+            })
+
+        systems.append({
+            &quot;system_id&quot;: system_id,
+            &quot;a&quot;: a, &quot;b&quot;: b,
+            &quot;N_sims&quot;: N_SIMS,
+            &quot;BOTTOM_K&quot;: BOTTOM_K,
+            &quot;F_avg_spearman&quot;: float(np.nanmean(rhos)) if len(rhos) else np.nan,
+            &quot;U_avg_entropy&quot;: float(np.nanmean(Hs)) if len(Hs) else np.nan,
+            &quot;weeks_total&quot;: total_weeks,
+            &quot;weeks_used_F&quot;: used_F,
+            &quot;weeks_used_U&quot;: used_U
+        })
+
+        print(f&quot;[{system_id}] F={systems[-1][&#x27;F_avg_spearman&#x27;]:.4f}  U={systems[-1][&#x27;U_avg_entropy&#x27;]:.4f}&quot;)
+
+df_systems = pd.DataFrame(systems)
+df_weekmet = pd.DataFrame(week_metrics)
+
+# ==========================================================
+# Pareto frontier (maximize both F and U)
+# ==========================================================
+valid = df_systems[&quot;F_avg_spearman&quot;].notna() &amp; df_systems[&quot;U_avg_entropy&quot;].notna()
+df_systems[&quot;pareto&quot;] = False
+if valid.any():
+    x = df_systems.loc[valid, &quot;F_avg_spearman&quot;].to_numpy()
+    y = df_systems.loc[valid, &quot;U_avg_entropy&quot;].to_numpy()
+    mask = pareto_mask_maximize(x, y)
+    df_systems.loc[df_systems.index[valid], &quot;pareto&quot;] = mask
+
+df_pareto = df_systems[df_systems[&quot;pareto&quot;]].sort_values(
+    [&quot;F_avg_spearman&quot;,&quot;U_avg_entropy&quot;], ascending=[False, False]
+)
+
+# ==========================================================
+# Save
+# ==========================================================
+df_systems.to_csv(OUT_SYSTEMS, index=False)
+df_weekmet.to_csv(OUT_WEEKMET, index=False)
+df_pareto.to_csv(OUT_PARETO, index=False)
+
+print(&quot;\n[DONE] Outputs:&quot;)
+print(f&quot; - {OUT_SYSTEMS}  rows={len(df_systems)}&quot;)
+print(f&quot; - {OUT_WEEKMET}  rows={len(df_weekmet)}&quot;)
+print(f&quot; - {OUT_PARETO}   rows={len(df_pareto)}&quot;)
+
+print(&quot;\n[TOP Pareto points]&quot;)
+print(df_pareto[[&quot;system_id&quot;,&quot;a&quot;,&quot;b&quot;,&quot;F_avg_spearman&quot;,&quot;U_avg_entropy&quot;]].head(10).to_string(index=False))
+</pre></details><details><summary>Code cell 5</summary><pre>import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv(&quot;df_systems.csv&quot;)
+
+# 只用有数值的点
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, &quot;U_avg_entropy&quot;]).copy()
+
+# 如果你已经有 pareto 列就用；没有也能自己算（这里假设已经有）
+if &quot;pareto&quot; not in df.columns:
+    raise ValueError(&quot;df_systems.csv 没有 pareto 列，请确认你运行的是最新版 sweep 代码。&quot;)
+
+# 画点云
+plt.figure()
+plt.scatter(df[&quot;F_avg_spearman&quot;], df[&quot;U_avg_entropy&quot;], marker=&quot;o&quot;, alpha=0.6)
+
+# 高亮帕累托点
+df_p = df[df[&quot;pareto&quot;] == True].copy()
+if len(df_p) &gt; 0:
+    plt.scatter(df_p[&quot;F_avg_spearman&quot;], df_p[&quot;U_avg_entropy&quot;], marker=&quot;x&quot;, s=80)
+
+    # 把帕累托点按 F 从高到低排，标注前 5 个
+    df_p = df_p.sort_values([&quot;F_avg_spearman&quot;, &quot;U_avg_entropy&quot;], ascending=False)
+    topk = df_p.head(5)
+    for _, r in topk.iterrows():
+        plt.text(r[&quot;F_avg_spearman&quot;], r[&quot;U_avg_entropy&quot;], r[&quot;system_id&quot;], fontsize=8)
+
+plt.xlabel(&quot;F_avg_spearman (Fairness / technical relevance)&quot;)
+plt.ylabel(&quot;U_avg_entropy (Suspense / elimination entropy)&quot;)
+plt.title(&quot;Pareto Frontier: Fairness vs Suspense&quot;)
+plt.show()
+</pre></details><details><summary>Code cell 6</summary><pre>import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr, rankdata
+
+# ==========================================================
+# Inputs / Outputs
+# ==========================================================
+PANEL_CSV = &quot;df_panel_ready.csv&quot;
+WEEK_CSV  = &quot;df_week.csv&quot;
+
+OUT_SYSTEMS = &quot;df_systems.csv&quot;
+OUT_WEEKMET = &quot;df_week_metrics.csv&quot;
+OUT_PARETO  = &quot;df_pareto.csv&quot;
+OUT_TARGET  = &quot;df_target_band.csv&quot;
+
+# ==========================================================
+# Goal
+# ==========================================================
+U_MIN, U_MAX = 0.5, 1.0   # you want 1&gt;U&gt;0.5
+F_MAX = 0.6               # you want F&lt;0.6
+
+# ==========================================================
+# Sweep settings
+# ==========================================================
+N_SIMS = 4000       # 100太小会抖；4000比较稳
+SEED = 42
+
+# --- key knobs ---
+SIGMA_MULT = 1.0    # 降低一些，避免 U 过高；你可以试 1.4~2.0
+BOTTOM_K = 2        # danger-zone bottom-2 (提升U更稳定)
+
+USE_W_POWER = True
+W_POWER = 0.5      # &lt;1 推 w 更偏 fan(降低F)，但不要太小，避免U过高
+
+# Grid for (a,b) in w_t = sigmoid(a*(delta_t - b))
+# 想 F&lt;0.6：需要更多周 w_t 偏大 -&gt; b 要更小、a 可大一点
+A_VALUES = [2, 4, 8, 16]
+B_VALUES = [-0.10, -0.08, -0.05, -0.02, 0.0, 0.005, 0.01, 0.02, 0.03]
+
+DELTA_COL = &quot;delta_t_judge_percent&quot;
+
+# ==========================================================
+# Utilities
+# ==========================================================
+def sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+def normalize_simplex(v):
+    v = np.asarray(v, dtype=float)
+    v = np.maximum(0.0, v)
+    s = v.sum()
+    if s &lt;= 0:
+        return np.ones_like(v) / len(v)
+    return v / s
+
+def simulate_vote_shares(mu, sigma, n_sims, rng):
+    mu = np.asarray(mu, dtype=float)
+    sigma = np.asarray(sigma, dtype=float)
+    draws = rng.normal(loc=mu[None, :], scale=sigma[None, :], size=(n_sims, len(mu)))
+    draws = np.maximum(0.0, draws)
+    sums = draws.sum(axis=1, keepdims=True)
+    zero_rows = (sums[:, 0] &lt;= 0)
+    if np.any(zero_rows):
+        draws[zero_rows, :] = 1.0
+        sums[zero_rows, :] = draws[zero_rows, :].sum(axis=1, keepdims=True)
+    return draws / sums
+
+def bottom_k_probs_from_scores(S_sims, bottom_k=1):
+    n_sims, n = S_sims.shape
+    idx = np.argpartition(S_sims, kth=bottom_k-1, axis=1)[:, :bottom_k]
+    flat = idx.reshape(-1)
+    counts = np.bincount(flat, minlength=n).astype(float)
+    return counts / n_sims
+
+def entropy(p):
+    p = np.asarray(p, dtype=float)
+    s = p.sum()
+    if s &lt;= 0:
+        return np.nan
+    p = p / s
+    p = np.clip(p, 1e-15, 1.0)
+    return float(-np.sum(p * np.log(p)))
+
+def spearman_week(S_mean, judge_rank):
+    S_mean = np.asarray(S_mean, dtype=float)
+    judge_rank = np.asarray(judge_rank, dtype=float)
+    pos_rule = rankdata(-S_mean, method=&quot;average&quot;)
+    if np.allclose(pos_rule, pos_rule[0]) or np.allclose(judge_rank, judge_rank[0]):
+        return np.nan
+    return float(spearmanr(pos_rule, judge_rank, nan_policy=&quot;omit&quot;).correlation)
+
+def pareto_mask_maximize(x, y):
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n = len(x)
+    keep = np.ones(n, dtype=bool)
+    for i in range(n):
+        if not keep[i]:
+            continue
+        dominated = (x &gt;= x[i]) &amp; (y &gt;= y[i]) &amp; ((x &gt; x[i]) | (y &gt; y[i]))
+        if np.any(dominated):
+            keep[i] = False
+    return keep
+
+# ==========================================================
+# Load &amp; Validate
+# ==========================================================
+df_panel = pd.read_csv(PANEL_CSV)
+df_week  = pd.read_csv(WEEK_CSV)
+
+req_panel = [&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;,&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;judge_rank&quot;,&quot;Y_judge_norm&quot;,&quot;is_final_week&quot;]
+for c in req_panel:
+    if c not in df_panel.columns:
+        raise ValueError(f&quot;Missing {c} in {PANEL_CSV}&quot;)
+
+req_week = [&quot;season&quot;,&quot;week&quot;,&quot;n_sw&quot;,DELTA_COL,&quot;is_final_week&quot;]
+for c in req_week:
+    if c not in df_week.columns:
+        raise ValueError(f&quot;Missing {c} in {WEEK_CSV}&quot;)
+
+# types
+df_panel[&quot;season&quot;] = pd.to_numeric(df_panel[&quot;season&quot;], errors=&quot;coerce&quot;).astype(int)
+df_panel[&quot;week&quot;]   = pd.to_numeric(df_panel[&quot;week&quot;], errors=&quot;coerce&quot;).astype(int)
+df_panel[&quot;contestant&quot;] = df_panel[&quot;contestant&quot;].astype(str)
+for c in [&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;judge_rank&quot;,&quot;Y_judge_norm&quot;]:
+    df_panel[c] = pd.to_numeric(df_panel[c], errors=&quot;coerce&quot;)
+df_panel[&quot;is_final_week&quot;] = df_panel[&quot;is_final_week&quot;].astype(bool)
+
+df_week[&quot;season&quot;] = pd.to_numeric(df_week[&quot;season&quot;], errors=&quot;coerce&quot;).astype(int)
+df_week[&quot;week&quot;]   = pd.to_numeric(df_week[&quot;week&quot;], errors=&quot;coerce&quot;).astype(int)
+df_week[&quot;is_final_week&quot;] = df_week[&quot;is_final_week&quot;].astype(bool)
+df_week[DELTA_COL] = pd.to_numeric(df_week[DELTA_COL], errors=&quot;coerce&quot;).fillna(0.0)
+
+# dedup and n_sw
+df_panel = (df_panel.sort_values([&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;])
+                   .drop_duplicates([&quot;season&quot;,&quot;week&quot;,&quot;contestant&quot;], keep=&quot;first&quot;)
+                   .reset_index(drop=True))
+df_panel[&quot;n_sw&quot;] = df_panel.groupby([&quot;season&quot;,&quot;week&quot;])[&quot;contestant&quot;].transform(&quot;nunique&quot;).astype(int)
+
+# merge delta
+df = df_panel.merge(df_week[[&quot;season&quot;,&quot;week&quot;,DELTA_COL]], on=[&quot;season&quot;,&quot;week&quot;], how=&quot;left&quot;, validate=&quot;many_to_one&quot;)
+df[DELTA_COL] = df[DELTA_COL].fillna(0.0)
+
+# clean
+df = df.dropna(subset=[&quot;est_fan_vote_share&quot;,&quot;certainty_std&quot;,&quot;judge_rank&quot;,&quot;Y_judge_norm&quot;]).copy()
+df[&quot;est_fan_vote_share&quot;] = df[&quot;est_fan_vote_share&quot;].clip(0.0, 1.0)
+df[&quot;certainty_std&quot;] = df[&quot;certainty_std&quot;].clip(lower=1e-6) * SIGMA_MULT
+df[&quot;Y_judge_norm&quot;] = df[&quot;Y_judge_norm&quot;].clip(0.0, 1.0)
+
+# ==========================================================
+# Build week groups
+# ==========================================================
+week_groups = []
+for (s, w), g in df.groupby([&quot;season&quot;,&quot;week&quot;], sort=False):
+    n = int(g[&quot;n_sw&quot;].iloc[0])
+    if n &lt; 3:  # bottom-2 needs &gt;=3
+        continue
+    is_final = bool(g[&quot;is_final_week&quot;].iloc[0])
+    delta_t = float(g[DELTA_COL].iloc[0])
+    g = g.sort_values(&quot;contestant&quot;).reset_index(drop=True)
+    week_groups.append((s, w, g, n, is_final, delta_t))
+
+print(f&quot;[INFO] Week groups ready: {len(week_groups)} | sigma_mult={SIGMA_MULT} | W_POWER={W_POWER} | bottom_k={BOTTOM_K}&quot;)
+
+# ==========================================================
+# Sweep (a,b) systems
+# ==========================================================
+rng = np.random.default_rng(SEED)
+systems = []
+week_metrics = []
+
+for a in A_VALUES:
+    for b in B_VALUES:
+        system_id = f&quot;normU_a{a}_b{b}_sig{SIGMA_MULT}_k{BOTTOM_K}_p{W_POWER}&quot;
+        Hs_norm, rhos = [], []
+        used_U, used_F = 0, 0
+        total_weeks = 0
+
+        for s, w, g, n, is_final, delta_t in week_groups:
+            total_weeks += 1
+
+            w_raw = float(sigmoid(a * (delta_t - b)))
+            w_t = (w_raw ** W_POWER) if USE_W_POWER else w_raw
+            w_t = float(np.clip(w_t, 0.0, 1.0))
+
+            mu = g[&quot;est_fan_vote_share&quot;].to_numpy(float)
+            sigma = g[&quot;certainty_std&quot;].to_numpy(float)
+            J = g[&quot;Y_judge_norm&quot;].to_numpy(float)
+            judge_rank = g[&quot;judge_rank&quot;].to_numpy(float)
+
+            # Fairness (weekly Spearman)
+            V_mean = normalize_simplex(mu)
+            S_mean = (1.0 - w_t) * J + w_t * V_mean
+            rho_t = spearman_week(S_mean, judge_rank)
+            if np.isfinite(rho_t):
+                rhos.append(rho_t)
+                used_F += 1
+
+            # Suspense (normalized entropy) on non-final weeks
+            H_norm = np.nan
+            if not is_final:
+                V_sims = simulate_vote_shares(mu, sigma, N_SIMS, rng)
+                S_sims = (1.0 - w_t) * J[None, :] + w_t * V_sims
+                p_bottom = bottom_k_probs_from_scores(S_sims, bottom_k=BOTTOM_K)
+                H = entropy(p_bottom)
+                # --- normalize by log(n) so U in [0,1] ---
+                H_norm = float(H / np.log(n)) if np.isfinite(H) and n &gt; 1 else np.nan
+
+                if np.isfinite(H_norm):
+                    Hs_norm.append(H_norm)
+                    used_U += 1
+
+            week_metrics.append({
+                &quot;system_id&quot;: system_id,
+                &quot;a&quot;: a, &quot;b&quot;: b,
+                &quot;season&quot;: s, &quot;week&quot;: w,
+                &quot;n_sw&quot;: n,
+                &quot;is_final_week&quot;: is_final,
+                &quot;delta_t&quot;: delta_t,
+                &quot;w_t&quot;: w_t,
+                &quot;rho_t&quot;: rho_t,
+                &quot;H_norm&quot;: H_norm
+            })
+
+        U_avg = float(np.nanmean(Hs_norm)) if len(Hs_norm) else np.nan
+        F_avg = float(np.nanmean(rhos)) if len(rhos) else np.nan
+
+        systems.append({
+            &quot;system_id&quot;: system_id,
+            &quot;a&quot;: a, &quot;b&quot;: b,
+            &quot;N_sims&quot;: N_SIMS,
+            &quot;SIGMA_MULT&quot;: SIGMA_MULT,
+            &quot;BOTTOM_K&quot;: BOTTOM_K,
+            &quot;W_POWER&quot;: W_POWER,
+            &quot;F_avg_spearman&quot;: F_avg,
+            &quot;U_avg_entropy_norm&quot;: U_avg,
+            &quot;weeks_total&quot;: total_weeks,
+            &quot;weeks_used_F&quot;: used_F,
+            &quot;weeks_used_U&quot;: used_U
+        })
+
+        print(f&quot;[{system_id}] F={F_avg:.4f}  U_norm={U_avg:.4f}&quot;)
+
+df_systems = pd.DataFrame(systems)
+df_weekmet = pd.DataFrame(week_metrics)
+
+# ==========================================================
+# Pareto frontier (maximize F and U_norm) + also output &quot;target&quot; region
+# ==========================================================
+valid = df_systems[&quot;F_avg_spearman&quot;].notna() &amp; df_systems[&quot;U_avg_entropy_norm&quot;].notna()
+df_systems[&quot;pareto&quot;] = False
+if valid.any():
+    x = df_systems.loc[valid, &quot;F_avg_spearman&quot;].to_numpy()
+    y = df_systems.loc[valid, &quot;U_avg_entropy_norm&quot;].to_numpy()
+    mask = pareto_mask_maximize(x, y)
+    df_systems.loc[df_systems.index[valid], &quot;pareto&quot;] = mask
+
+df_pareto = df_systems[df_systems[&quot;pareto&quot;]].sort_values(
+    [&quot;U_avg_entropy_norm&quot;,&quot;F_avg_spearman&quot;], ascending=[False, True]
+)
+
+# Target region: 0.5&lt;U&lt;1 and F&lt;0.6
+df_target = df_systems[
+    (df_systems[&quot;U_avg_entropy_norm&quot;] &gt; U_MIN) &amp;
+    (df_systems[&quot;U_avg_entropy_norm&quot;] &lt; U_MAX) &amp;
+    (df_systems[&quot;F_avg_spearman&quot;] &lt; F_MAX)
+].sort_values([&quot;U_avg_entropy_norm&quot;,&quot;F_avg_spearman&quot;], ascending=[False, True])
+
+# ==========================================================
+# Save
+# ==========================================================
+df_systems.to_csv(OUT_SYSTEMS, index=False)
+df_weekmet.to_csv(OUT_WEEKMET, index=False)
+df_pareto.to_csv(OUT_PARETO, index=False)
+df_target.to_csv(OUT_TARGET, index=False)
+
+print(&quot;\n[DONE] Outputs:&quot;)
+print(f&quot; - {OUT_SYSTEMS}&quot;)
+print(f&quot; - {OUT_WEEKMET}&quot;)
+print(f&quot; - {OUT_PARETO}&quot;)
+print(f&quot; - {OUT_TARGET}  (target band U_norm in (0.5,1) and F&lt;0.6)&quot;)
+
+print(&quot;\n[TOP target systems (want U high, F low)]&quot;)
+print(df_target[[&quot;system_id&quot;,&quot;a&quot;,&quot;b&quot;,&quot;F_avg_spearman&quot;,&quot;U_avg_entropy_norm&quot;]].head(15).to_string(index=False))
+</pre></details><details><summary>Code cell 7</summary><pre>import pandas as pd
+import matplotlib.pyplot as plt
+import numpy as np
+
+# 读数据
+df = pd.read_csv(&quot;df_systems.csv&quot;)
+
+# 防御
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, &quot;U_avg_entropy_norm&quot;]).copy()
+
+# =========================
+# 折中指标（U 高 &amp; F 低）
+# =========================
+df[&quot;tradeoff&quot;] = df[&quot;U_avg_entropy_norm&quot;] * (1.0 - df[&quot;F_avg_spearman&quot;])
+
+# 可选：防止极端值主导颜色（对 2%–98% 做 clip）
+lo, hi = df[&quot;tradeoff&quot;].quantile([0.02, 0.98])
+df[&quot;tradeoff_clip&quot;] = df[&quot;tradeoff&quot;].clip(lo, hi)
+
+# =========================
+# 画图
+# =========================
+plt.figure()
+
+sc = plt.scatter(
+    df[&quot;F_avg_spearman&quot;],
+    df[&quot;U_avg_entropy_norm&quot;],
+    c=df[&quot;tradeoff_clip&quot;],
+    cmap=&quot;viridis&quot;,        # 学术论文非常常用、色盲友好
+    alpha=0.8
+)
+
+plt.xlabel(&quot;F_avg_spearman (fairness / technical relevance)&quot;)
+plt.ylabel(&quot;U_avg_entropy_norm (normalized suspense entropy)&quot;)
+plt.title(&quot;Fairness–Suspense Tradeoff (Color = U × (1 − F))&quot;)
+
+# 颜色条
+cbar = plt.colorbar(sc)
+cbar.set_label(&quot;Tradeoff score  U × (1 − F)&quot;)
+
+plt.show()
+</pre></details><details><summary>Code cell 8</summary><pre>import pandas as pd
+import matplotlib.pyplot as plt
+
+# 读数据
+df = pd.read_csv(&quot;df_systems.csv&quot;)
+
+# 防御
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, &quot;U_avg_entropy_norm&quot;])
+
+# =========================
+# 画图：所有点同色
+# =========================
+plt.figure()
+
+plt.scatter(
+    df[&quot;F_avg_spearman&quot;],
+    df[&quot;U_avg_entropy_norm&quot;],
+    alpha=0.7
+)
+
+plt.xlabel(&quot;F_avg_spearman (fairness / technical relevance)&quot;)
+plt.ylabel(&quot;U_avg_entropy_norm (normalized suspense entropy)&quot;)
+plt.title(&quot;Fairness vs Suspense across Candidate Voting Systems&quot;)
+
+plt.show()
+</pre></details><details><summary>Code cell 9</summary><pre>import pandas as pd
+import numpy as np
+
+df = pd.read_csv(&quot;df_systems.csv&quot;).dropna(subset=[&quot;F_avg_spearman&quot;,&quot;U_avg_entropy_norm&quot;]).copy()
+
+# 归一化到 0-1，避免量纲影响
+F = df[&quot;F_avg_spearman&quot;].to_numpy()
+U = df[&quot;U_avg_entropy_norm&quot;].to_numpy()
+
+F_norm = (F - F.min()) / (F.max() - F.min() + 1e-12)
+U_norm = (U - U.min()) / (U.max() - U.min() + 1e-12)
+
+# 理想点：F高、U高 =&gt; (1,1)
+# 如果你更偏悬念，可以把 ideal_F 调低一点，比如 0.7；更偏公平就调高一点
+ideal_F, ideal_U = 1.0, 1.0
+
+dist = np.sqrt((F_norm - ideal_F)**2 + (U_norm - ideal_U)**2)
+df[&quot;knee_score&quot;] = dist
+
+best = df.sort_values(&quot;knee_score&quot;).head(1)
+
+print(&quot;=== Knee (closest-to-ideal) system ===&quot;)
+print(best[[&quot;system_id&quot;,&quot;a&quot;,&quot;b&quot;,&quot;F_avg_spearman&quot;,&quot;U_avg_entropy_norm&quot;,&quot;knee_score&quot;,&quot;SIGMA_MULT&quot;,&quot;BOTTOM_K&quot;,&quot;W_POWER&quot;]])
+</pre></details><details><summary>Code cell 10</summary><pre>import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+SYSTEMS_CSV = &quot;df_systems.csv&quot;
+
+# =========================
+# 1) Load and validate
+# =========================
+df = pd.read_csv(SYSTEMS_CSV).copy()
+
+# 兼容：U 列名可能是 U_avg_entropy_norm（归一化）或 U_avg_entropy（未归一化）
+u_col_candidates = [&quot;U_avg_entropy_norm&quot;, &quot;U_avg_entropy&quot;]
+u_col = None
+for c in u_col_candidates:
+    if c in df.columns:
+        u_col = c
+        break
+if u_col is None:
+    raise ValueError(f&quot;Cannot find U column. Expected one of {u_col_candidates} in {SYSTEMS_CSV}&quot;)
+
+if &quot;F_avg_spearman&quot; not in df.columns:
+    raise ValueError(&quot;Cannot find F_avg_spearman in df_systems.csv&quot;)
+
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, u_col]).copy()
+
+F = df[&quot;F_avg_spearman&quot;].to_numpy(float)
+U = df[u_col].to_numpy(float)
+
+# =========================
+# 2) Normalize to [0,1]
+# =========================
+F_min, F_max = float(np.min(F)), float(np.max(F))
+U_min, U_max = float(np.min(U)), float(np.max(U))
+
+F_norm = (F - F_min) / (F_max - F_min + 1e-12)
+U_norm = (U - U_min) / (U_max - U_min + 1e-12)
+
+df[&quot;F_norm&quot;] = F_norm
+df[&quot;U_norm&quot;] = U_norm
+
+# =========================
+# 3) Distance to ideal point (1,1)
+# =========================
+ideal_F, ideal_U = 1.0, 1.0
+df[&quot;dist_to_ideal&quot;] = np.sqrt((df[&quot;F_norm&quot;] - ideal_F) ** 2 + (df[&quot;U_norm&quot;] - ideal_U) ** 2)
+
+# Pick the final system: smallest distance
+best_idx = df[&quot;dist_to_ideal&quot;].idxmin()
+best = df.loc[best_idx].copy()
+
+# =========================
+# 4) Plot: color by distance (smaller distance = better)
+# =========================
+plt.figure()
+
+sc = plt.scatter(
+    df[&quot;F_avg_spearman&quot;],
+    df[u_col],
+    c=df[&quot;dist_to_ideal&quot;],
+    cmap=&quot;viridis_r&quot;,   # 反转：距离小更“亮/显眼”
+    alpha=0.85
+)
+
+cbar = plt.colorbar(sc)
+cbar.set_label(&quot;Distance to ideal (normalized space)&quot;)
+
+# Mark the chosen point
+plt.scatter(
+    [best[&quot;F_avg_spearman&quot;]],
+    [best[u_col]],
+    s=180,
+    facecolors=&quot;none&quot;,
+    edgecolors=&quot;black&quot;,
+    linewidths=2
+)
+
+label = best.get(&quot;system_id&quot;, f&quot;idx={best_idx}&quot;)
+plt.text(
+    best[&quot;F_avg_spearman&quot;],
+    best[u_col],
+    f&quot;  SELECTED: {label}&quot;,
+    fontsize=9,
+    va=&quot;center&quot;
+)
+
+plt.xlabel(&quot;F_avg_spearman (fairness / technical relevance)&quot;)
+plt.ylabel(f&quot;{u_col} (suspense)&quot;)
+plt.title(&quot;Candidate Systems colored by distance to Ideal (High Fairness, High Suspense)&quot;)
+plt.show()
+
+# =========================
+# 5) Output: information you need
+# =========================
+print(&quot;\n=== Selected final system (closest to ideal in normalized space) ===&quot;)
+cols_core = [&quot;system_id&quot;, &quot;a&quot;, &quot;b&quot;, &quot;F_avg_spearman&quot;, u_col, &quot;dist_to_ideal&quot;, &quot;F_norm&quot;, &quot;U_norm&quot;]
+
+# 这些列如果存在也一起输出（兼容不同版本的 df_systems）
+extra_cols = []
+for c in [&quot;SIGMA_MULT&quot;, &quot;BOTTOM_K&quot;, &quot;W_POWER&quot;, &quot;N_sims&quot;, &quot;N_sims&quot;, &quot;N_SIMS&quot;, &quot;weeks_total&quot;, &quot;weeks_used_U&quot;, &quot;weeks_used_F&quot;]:
+    if c in df.columns and c not in cols_core:
+        extra_cols.append(c)
+
+cols_out = [c for c in cols_core if c in df.columns] + extra_cols
+print(best[cols_out].to_string())
+
+print(&quot;\n=== Notes ===&quot;)
+print(f&quot;- Distance computed in normalized (F_norm, U_norm) space with ideal=(1,1).&quot;)
+print(f&quot;- F range: [{F_min:.4f}, {F_max:.4f}] ; U range: [{U_min:.4f}, {U_max:.4f}]&quot;)
+print(f&quot;- If you want to bias more toward suspense, set ideal_F &lt; 1 (e.g., 0.8) and rerun.&quot;)
+</pre></details><details><summary>Code cell 11</summary><pre>import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+SYSTEMS_CSV = &quot;df_systems.csv&quot;
+
+# ==========================================================
+# 1) Load systems
+# ==========================================================
+df = pd.read_csv(SYSTEMS_CSV).copy()
+
+# 兼容不同版本列名：U 可能叫 U_avg_entropy_norm 或 U_avg_entropy
+u_col_candidates = [&quot;U_avg_entropy_norm&quot;, &quot;U_avg_entropy&quot;]
+u_col = next((c for c in u_col_candidates if c in df.columns), None)
+if u_col is None:
+    raise ValueError(f&quot;Cannot find U column in {SYSTEMS_CSV}. Expected one of {u_col_candidates}&quot;)
+
+if &quot;F_avg_spearman&quot; not in df.columns:
+    raise ValueError(f&quot;Cannot find F_avg_spearman in {SYSTEMS_CSV}&quot;)
+
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, u_col]).copy()
+
+# ==========================================================
+# 2) Normalize F and U to [0,1] and compute distance to ideal (1,1)
+# ==========================================================
+F = df[&quot;F_avg_spearman&quot;].to_numpy(float)
+U = df[u_col].to_numpy(float)
+
+F_min, F_max = float(F.min()), float(F.max())
+U_min, U_max = float(U.min()), float(U.max())
+
+df[&quot;F_norm&quot;] = (F - F_min) / (F_max - F_min + 1e-12)
+df[&quot;U_norm&quot;] = (U - U_min) / (U_max - U_min + 1e-12)
+
+# Distance to ideal point (high fairness, high suspense) in normalized space
+df[&quot;dist_to_ideal&quot;] = np.sqrt((df[&quot;F_norm&quot;] - 1.0)**2 + (df[&quot;U_norm&quot;] - 1.0)**2)
+
+# Selected point = minimum distance
+best_idx = df[&quot;dist_to_ideal&quot;].idxmin()
+best = df.loc[best_idx].copy()
+
+# ==========================================================
+# 3) Plot: SHAP-like style (blue&lt;-&gt;red) colored by distance
+#    - Use a diverging colormap similar to SHAP (blue-white-red).
+#    - Small distance = &quot;better&quot; (closer to ideal) -&gt; make it RED.
+#      So we color by &quot;closeness&quot; = 1 - normalized distance.
+# ==========================================================
+# Normalize distance for coloring
+d = df[&quot;dist_to_ideal&quot;].to_numpy(float)
+d_min, d_max = float(d.min()), float(d.max())
+df[&quot;dist_norm&quot;] = (d - d_min) / (d_max - d_min + 1e-12)
+
+# Closeness: higher is better (closer to ideal)
+df[&quot;closeness&quot;] = 1.0 - df[&quot;dist_norm&quot;]  # 0..1
+
+# SHAP-like diverging colormap
+CMAP = &quot;coolwarm&quot;  # very similar vibe to SHAP&#x27;s blue-red
+
+# Pick an arrow/text color from the &quot;high&quot; end of the colormap (reddish)
+# (Using a fixed hex keeps it consistent and clean)
+SELECT_COLOR = &quot;#E45756&quot;  # warm red similar to coolwarm high end
+
+plt.figure()
+
+sc = plt.scatter(
+    df[&quot;F_avg_spearman&quot;],
+    df[u_col],
+    c=df[&quot;closeness&quot;],
+    cmap=CMAP,
+    alpha=0.9
+)
+
+# Colorbar like SHAP
+cbar = plt.colorbar(sc)
+cbar.set_label(&quot;Closeness to ideal (higher = closer to high fairness &amp; high suspense)&quot;)
+
+plt.xlabel(&quot;F_avg_spearman (fairness / technical relevance)&quot;)
+plt.ylabel(f&quot;{u_col} (suspense)&quot;)
+plt.title(&quot;Candidate Voting Systems (SHAP-style colors by closeness to ideal)&quot;)
+
+# ==========================================================
+# 4) Annotate selected point with a nice arrow (no black circle)
+# ==========================================================
+x_sel = float(best[&quot;F_avg_spearman&quot;])
+y_sel = float(best[u_col])
+
+# Place label to the right &amp; slightly above; adjust if you want
+x_text = x_sel + 0.015
+y_text = y_sel + 0.03
+
+plt.annotate(
+    &quot;Selected&quot;,
+    xy=(x_sel, y_sel),
+    xytext=(x_text, y_text),
+    textcoords=&quot;data&quot;,
+    fontsize=11,
+    color=SELECT_COLOR,
+    arrowprops=dict(
+        arrowstyle=&quot;-&gt;&quot;,
+        color=SELECT_COLOR,
+        lw=2.2,
+        shrinkA=0,
+        shrinkB=4
+    ),
+    ha=&quot;left&quot;,
+    va=&quot;bottom&quot;
+)
+
+plt.show()
+
+# ==========================================================
+# 5) Print the selected system info you need
+# ==========================================================
+print(&quot;\n=== Selected final system (Method B: closest to ideal in normalized space) ===&quot;)
+
+core_cols = [
+    &quot;system_id&quot;, &quot;a&quot;, &quot;b&quot;,
+    &quot;F_avg_spearman&quot;, u_col,
+    &quot;F_norm&quot;, &quot;U_norm&quot;,
+    &quot;dist_to_ideal&quot;, &quot;dist_norm&quot;, &quot;closeness&quot;
+]
+
+# Optional extra columns if they exist
+optional_cols = []
+for c in [&quot;SIGMA_MULT&quot;, &quot;BOTTOM_K&quot;, &quot;W_POWER&quot;, &quot;N_sims&quot;, &quot;N_SIMS&quot;, &quot;weeks_total&quot;, &quot;weeks_used_F&quot;, &quot;weeks_used_U&quot;]:
+    if c in df.columns and c not in core_cols:
+        optional_cols.append(c)
+
+cols_out = [c for c in core_cols if c in df.columns] + optional_cols
+print(best[cols_out].to_string())
+
+print(&quot;\n=== Ranges used for normalization ===&quot;)
+print(f&quot;F range: [{F_min:.4f}, {F_max:.4f}]&quot;)
+print(f&quot;U range: [{U_min:.4f}, {U_max:.4f}]&quot;)
+print(f&quot;Distance range: [{d_min:.4f}, {d_max:.4f}]&quot;)
+</pre></details><details><summary>Code cell 12</summary><pre>import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+SYSTEMS_CSV = &quot;df_systems.csv&quot;
+
+# ==========================================================
+# 1) Load systems
+# ==========================================================
+df = pd.read_csv(SYSTEMS_CSV).copy()
+
+# U 列名兼容
+u_col_candidates = [&quot;U_avg_entropy_norm&quot;, &quot;U_avg_entropy&quot;]
+u_col = next((c for c in u_col_candidates if c in df.columns), None)
+if u_col is None:
+    raise ValueError(f&quot;Cannot find U column in {SYSTEMS_CSV}. Expected one of {u_col_candidates}&quot;)
+
+if &quot;F_avg_spearman&quot; not in df.columns:
+    raise ValueError(f&quot;Cannot find F_avg_spearman in {SYSTEMS_CSV}&quot;)
+
+df = df.dropna(subset=[&quot;F_avg_spearman&quot;, u_col]).copy()
+
+# ==========================================================
+# 2) Normalize F and U to [0,1] and compute distance to ideal (1,1)
+# ==========================================================
+F = df[&quot;F_avg_spearman&quot;].to_numpy(float)
+U = df[u_col].to_numpy(float)
+
+F_min, F_max = float(F.min()), float(F.max())
+U_min, U_max = float(U.min()), float(U.max())
+
+df[&quot;F_norm&quot;] = (F - F_min) / (F_max - F_min + 1e-12)
+df[&quot;U_norm&quot;] = (U - U_min) / (U_max - U_min + 1e-12)
+
+# Distance to ideal point (1,1) in normalized space
+df[&quot;dist_to_ideal&quot;] = np.sqrt((df[&quot;F_norm&quot;] - 1.0)**2 + (df[&quot;U_norm&quot;] - 1.0)**2)
+
+# Normalize distance for coloring
+d = df[&quot;dist_to_ideal&quot;].to_numpy(float)
+d_min, d_max = float(d.min()), float(d.max())
+df[&quot;dist_norm&quot;] = (df[&quot;dist_to_ideal&quot;] - d_min) / (d_max - d_min + 1e-12)
+
+# Closeness = 1 - normalized distance (higher is better)
+df[&quot;closeness&quot;] = 1.0 - df[&quot;dist_norm&quot;]
+
+# Selected point = minimum distance
+best_idx = df[&quot;dist_to_ideal&quot;].idxmin()
+
+# ==========================================================
+# 3) Plot: SHAP-like style (blue-white-red) colored by closeness
+# ==========================================================
+CMAP = &quot;coolwarm&quot;          # SHAP-ish diverging palette
+SELECT_COLOR = &quot;#E45756&quot;   # warm red similar to SHAP &quot;high&quot;
+
+plt.figure()
+
+sc = plt.scatter(
+    df[&quot;F_avg_spearman&quot;],
+    df[u_col],
+    c=df[&quot;closeness&quot;],
+    cmap=CMAP,
+    alpha=0.9
+)
+
+cbar = plt.colorbar(sc)
+cbar.set_label(&quot;Closeness to ideal (higher = closer)&quot;)
+
+plt.xlabel(&quot;F_avg_spearman (fairness / technical relevance)&quot;)
+plt.ylabel(f&quot;{u_col} (suspense)&quot;)
+plt.title(&quot;Candidate Voting Systems &quot;)
+
+# ==========================================================
+# 4) Arrow annotation (no black circle)
+# ==========================================================
+x_sel = float(df.loc[best_idx, &quot;F_avg_spearman&quot;])
+y_sel = float(df.loc[best_idx, u_col])
+
+# 文本位置：右上偏移一点
+x_text = x_sel + 0.015
+y_text = y_sel + 0.03
+
+plt.annotate(
+    &quot;Selected&quot;,
+    xy=(x_sel, y_sel),
+    xytext=(x_text, y_text),
+    textcoords=&quot;data&quot;,
+    fontsize=11,
+    color=SELECT_COLOR,
+    arrowprops=dict(
+        arrowstyle=&quot;-&gt;&quot;,
+        color=SELECT_COLOR,
+        lw=2.2,
+        shrinkA=0,
+        shrinkB=4
+    ),
+    ha=&quot;left&quot;,
+    va=&quot;bottom&quot;
+)
+
+plt.show()
+
+# ==========================================================
+# 5) Output: print selected system info (robust, no KeyError)
+# ==========================================================
+print(&quot;\n=== Selected final system (Method B: closest to ideal in normalized space) ===&quot;)
+
+core_cols = [
+    &quot;system_id&quot;, &quot;a&quot;, &quot;b&quot;,
+    &quot;F_avg_spearman&quot;, u_col,
+    &quot;F_norm&quot;, &quot;U_norm&quot;,
+    &quot;dist_to_ideal&quot;, &quot;dist_norm&quot;, &quot;closeness&quot;
+]
+
+optional_cols = []
+for c in [&quot;SIGMA_MULT&quot;, &quot;BOTTOM_K&quot;, &quot;W_POWER&quot;, &quot;N_sims&quot;, &quot;N_SIMS&quot;, &quot;weeks_total&quot;, &quot;weeks_used_F&quot;, &quot;weeks_used_U&quot;]:
+    if c in df.columns and c not in core_cols:
+        optional_cols.append(c)
+
+cols_out = [c for c in core_cols if c in df.columns] + optional_cols
+
+# 关键：用 df.loc[[best_idx], cols_out] 保证列一定存在
+print(df.loc[[best_idx], cols_out].to_string(index=False))
+
+print(&quot;\n=== Ranges used for normalization ===&quot;)
+print(f&quot;F range: [{F_min:.4f}, {F_max:.4f}]&quot;)
+print(f&quot;U range: [{U_min:.4f}, {U_max:.4f}]&quot;)
+print(f&quot;Distance range: [{d_min:.4f}, {d_max:.4f}]&quot;)
+</pre></details></html>

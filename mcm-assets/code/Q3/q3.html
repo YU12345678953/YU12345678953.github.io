@@ -1,0 +1,340 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>q3.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q3 · Feature Impact Analysis</h1><p>q3.ipynb</p><details><summary>Code cell 1</summary><pre>import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# 设置绘图风格
+plt.style.use(&#x27;seaborn-whitegrid&#x27;)
+plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27; 
+
+
+# 1. 读取数据
+
+raw_file = &#x27;2026_MCM_Problem_C_Data.csv&#x27;
+
+try:
+    df = pd.read_csv(raw_file)
+    # 统一列名格式：去除空格并转小写
+    df.columns = [c.strip().lower() for c in df.columns]
+    print(&quot;&gt;&gt;&gt; 数据加载成功！&quot;)
+    print(f&quot;数据形状: {df.shape}&quot;)
+    print(&quot;&gt;&gt;&gt; 列名列表:&quot;, df.columns.tolist())
+except Exception as e:
+    print(f&quot;读取失败: {e}&quot;)
+    exit()
+
+
+# 2. 行业 (Celebrity Industry) 分布统计
+
+if &#x27;celebrity_industry&#x27; in df.columns:
+    print(&quot;\n&gt;&gt;&gt; [重要] 行业分布 (Top 20) ---&quot;)
+    industry_counts = df[&#x27;celebrity_industry&#x27;].value_counts()
+    print(industry_counts.head(20))
+    
+    # 绘图代码
+    plt.figure(figsize=(10, 6))
+    top_15 = industry_counts.head(15)
+    sns.barplot(
+        x=top_15.values, 
+        y=top_15.index, 
+        hue=top_15.index,  # 将 y 赋值给 hue
+        palette=&#x27;viridis&#x27;, 
+        # palette可以选择其他调色板, 如 &#x27;viridis&#x27;, &#x27;plasma&#x27;, &#x27;magma&#x27;, &#x27;cividis&#x27; &#x27;mako&#x27;, &#x27;rocket&#x27;, &#x27;crest&#x27;, &#x27;muted&#x27; 等。
+        legend=False       # 隐藏图例
+    )
+    plt.title(&#x27;Top 15 Celebrity Industries&#x27;, fontsize=14, weight=&#x27;bold&#x27;)
+    plt.xlabel(&#x27;Count&#x27;)
+    plt.tight_layout()
+    plt.show()
+else:
+    print(&quot;\n[警告] 未找到 &#x27;celebrity_industry&#x27; 列！请检查列名。&quot;)
+
+
+# 3. 年龄 (Age) 分布统计
+
+if &#x27;celebrity_age_during_season&#x27; in df.columns:
+    print(&quot;\n&gt;&gt;&gt; 年龄统计描述 ---&quot;)
+    print(df[&#x27;celebrity_age_during_season&#x27;].describe())
+
+    plt.figure(figsize=(8, 5))
+    sns.histplot(df[&#x27;celebrity_age_during_season&#x27;], bins=20, kde=True, color=&#x27;#4DBBD5&#x27;)
+    plt.title(&#x27;Distribution of Celebrity Age&#x27;, fontsize=14, weight=&#x27;bold&#x27;)
+    plt.xlabel(&#x27;Age&#x27;)
+    plt.show()
+else:
+    print(&quot;\n[警告] 未找到 &#x27;celebrity_age_during_season&#x27; 列！&quot;)
+
+
+
+# 4. 职业舞伴 (Pro Partner)
+
+if &#x27;ballroom_partner&#x27; in df.columns:
+    print(&quot;\n&gt;&gt;&gt; 职业舞伴出场次数 (Top 10) ---&quot;)
+    print(df[&#x27;ballroom_partner&#x27;].value_counts().head(10))</pre></details><details><summary>Code cell 2</summary><pre>import pandas as pd
+import numpy as np
+
+
+# 问题三步骤 1: 特征工程与数据预处理
+
+
+def prepare_modeling_data_v3(raw_path, preprocessed_path, estimates_path):
+    print(&quot;--- 开始特征工程与数据清洗 (V3) ---&quot;)
+    
+    # 1. 读取三个数据源
+    # raw_path: 原数据 (提取静态特征)
+    # preprocessed_path: 预处理后数据 (提取评委分 total_judge_score)
+    # estimates_path: 粉丝估算结果 (提取 est_fan_vote_share)
+    
+    try:
+        df_raw = pd.read_csv(raw_path)
+        df_long = pd.read_csv(preprocessed_path)
+        df_est = pd.read_csv(estimates_path)
+    except FileNotFoundError as e:
+        print(f&quot;错误：文件未找到 - {e}&quot;)
+        return None
+
+    # 规范化列名 (全部转小写，去空格)
+    df_raw.columns = [c.strip().lower() for c in df_raw.columns]
+    df_long.columns = [c.strip().lower() for c in df_long.columns]
+    df_est.columns = [c.strip().lower() for c in df_est.columns]
+    
+    print(f&quot;读取成功: Raw {df_raw.shape}, Long {df_long.shape}, Est {df_est.shape}&quot;)
+
+    # 2. 提取静态特征 (从原数据)
+    # 选取列: 赛季, 姓名, 年龄, 行业, 舞伴, 国籍
+    
+    feature_cols = [
+        &#x27;season&#x27;, &#x27;celebrity_name&#x27;, &#x27;celebrity_age_during_season&#x27;, 
+        &#x27;celebrity_industry&#x27;, &#x27;ballroom_partner&#x27;, &#x27;celebrity_homecountry/region&#x27;
+    ]
+    
+    # 提取并去重 (每个选手一行)
+    df_static = df_raw[feature_cols].drop_duplicates(subset=[&#x27;season&#x27;, &#x27;celebrity_name&#x27;]).copy()
+    
+    # 重命名列以方便使用
+    df_static = df_static.rename(columns={
+        &#x27;celebrity_age_during_season&#x27;: &#x27;age&#x27;,
+        &#x27;celebrity_industry&#x27;: &#x27;industry_raw&#x27;,
+        &#x27;celebrity_homecountry/region&#x27;: &#x27;country&#x27;,
+        &#x27;ballroom_partner&#x27;: &#x27;pro_partner&#x27;,
+        &#x27;celebrity_name&#x27;: &#x27;contestant&#x27; # 统一键名
+    })
+    
+    # 3. 特征清洗与构造
+    
+    # 3.1 行业归纳
+    def map_industry_final(job):
+        job = str(job).lower()
+        if &#x27;actor&#x27; in job or &#x27;actress&#x27; in job: return &#x27;Actor&#x27;
+        if &#x27;athlete&#x27; in job or &#x27;nfl&#x27; in job or &#x27;nba&#x27; in job or &#x27;olympian&#x27; in job: return &#x27;Athlete&#x27;
+        if &#x27;tv personality&#x27; in job or &#x27;reality&#x27; in job: return &#x27;TV Personality&#x27;
+        if &#x27;singer&#x27; in job or &#x27;rapper&#x27; in job or &#x27;musician&#x27; in job: return &#x27;Musician&#x27;
+        return &#x27;Other&#x27; 
+        
+    df_static[&#x27;industry_group&#x27;] = df_static[&#x27;industry_raw&#x27;].apply(map_industry_final)
+    
+    # 3.2 国籍特征 (1=International)
+    df_static[&#x27;is_international&#x27;] = df_static[&#x27;country&#x27;].apply(
+        lambda x: 0 if str(x).strip() == &#x27;United States&#x27; else 1
+    )
+    
+    # 3.3 年龄填充
+    mean_age = df_static[&#x27;age&#x27;].mean()
+    df_static[&#x27;age&#x27;] = df_static[&#x27;age&#x27;].fillna(mean_age)
+    
+    # 4. 数据合并 (Merge Strategy)
+    
+    # 4.1 先合并 动态数据 (Long + Est)
+    # 键: season, week, contestant
+    
+    
+    df_dynamic = pd.merge(
+        df_long[[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;contestant&#x27;, &#x27;total_judge_score&#x27;]], # 只取需要的
+        df_est[[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;contestant&#x27;, &#x27;est_fan_vote_share&#x27;]], 
+        on=[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;contestant&#x27;],
+        how=&#x27;inner&#x27;
+    )
+    
+    # 4.2 再合并 静态特征
+    # 键: season, contestant
+    df_modeling = pd.merge(
+        df_dynamic,
+        df_static[[&#x27;season&#x27;, &#x27;contestant&#x27;, &#x27;age&#x27;, &#x27;industry_group&#x27;, &#x27;pro_partner&#x27;, &#x27;is_international&#x27;]],
+        on=[&#x27;season&#x27;, &#x27;contestant&#x27;],
+        how=&#x27;inner&#x27;
+    )
+    
+    # 5. 因变量变换 (Target Transformations)
+    
+    # 5.1 针对粉丝模型：Logit 变换
+    df_modeling[&#x27;share_clipped&#x27;] = df_modeling[&#x27;est_fan_vote_share&#x27;].clip(0.001, 0.999)
+    df_modeling[&#x27;logit_fan_share&#x27;] = np.log(df_modeling[&#x27;share_clipped&#x27;] / (1 - df_modeling[&#x27;share_clipped&#x27;]))
+    
+    # 5.2 针对评委模型：Z-Score 标准化 (使用 total_judge_score)
+    if &#x27;total_judge_score&#x27; in df_modeling.columns:
+        df_modeling[&#x27;std_judge_score&#x27;] = (
+            df_modeling[&#x27;total_judge_score&#x27;] - df_modeling[&#x27;total_judge_score&#x27;].mean()
+        ) / df_modeling[&#x27;total_judge_score&#x27;].std()
+    else:
+        print(&quot;严重错误：合并后的数据中仍缺少 &#x27;total_judge_score&#x27;。请检查 df_long 是否正确。&quot;)
+        return None
+
+    print(f&quot;数据处理完成。建模数据形状: {df_modeling.shape}&quot;)
+    print(&quot;包含特征: &quot;, df_modeling.columns.tolist())
+    
+    return df_modeling
+
+
+# 执行
+
+# 文件路径配置
+raw_file = &#x27;2026_MCM_Problem_C_Data.csv&#x27;
+preprocessed_file = &#x27;预处理后数据.csv&#x27;  # 问题一保存的包含评委分的文件
+estimates_file = &#x27;fan_vote_estimates_final.csv&#x27;
+
+df_final_model = prepare_modeling_data_v3(raw_file, preprocessed_file, estimates_file)
+
+if df_final_model is not None:
+    # 保存结果
+    df_final_model.to_csv(&#x27;dwts_modeling_data_final.csv&#x27;, index=False)
+    print(&quot;\n已保存用于建模的数据集: &#x27;dwts_modeling_data_final.csv&#x27;&quot;)
+    
+    # 检查数据完整性
+    print(&quot;\n前5行数据预览:&quot;)
+    print(df_final_model[[&#x27;contestant&#x27;, &#x27;total_judge_score&#x27;, &#x27;est_fan_vote_share&#x27;, &#x27;industry_group&#x27;, &#x27;age&#x27;]].head())</pre></details><details><summary>Code cell 3</summary><pre>import pandas as pd
+import numpy as np
+import statsmodels.formula.api as smf
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+
+# 问题三步骤 2 OLS + 残差分析法
+
+
+def run_robust_analysis(data_path):
+    print(&quot;--- 开始稳健回归分析 (OLS + Residuals) ---&quot;)
+    
+    # 1. 加载数据
+    try:
+        df = pd.read_csv(data_path)
+    except FileNotFoundError:
+        print(&quot;错误：找不到 dwts_modeling_data_final.csv&quot;)
+        return None, None
+
+    # 2. 标准化年龄
+    df[&#x27;age_std&#x27;] = (df[&#x27;age&#x27;] - df[&#x27;age&#x27;].mean()) / df[&#x27;age&#x27;].std()
+    
+    # 3. 定义公式 
+    # 目标: 剥离出明星自身特征的影响
+    formula = &quot; ~ age_std + C(industry_group, Treatment(reference=&#x27;Actor&#x27;)) + is_international&quot;
+    
+    print(f&quot;回归公式: Target {formula}&quot;)
+
+    
+    # 模型 A: 粉丝偏好 (OLS)
+    
+    print(&quot;\n正在拟合粉丝模型 (OLS)...&quot;)
+    model_fan = smf.ols(&quot;logit_fan_share&quot; + formula, data=df)
+    result_fan = model_fan.fit()
+    
+    # 计算残差：实际值 - 预测值
+    # 正残差意味着：明星表现超出了基于其年龄/行业的预期 -&gt; 归功于舞伴
+    df[&#x27;resid_fan&#x27;] = result_fan.resid
+
+    
+    # 模型 B: 评委偏好 (OLS)
+    
+    print(&quot;正在拟合评委模型 (OLS)...&quot;)
+    model_judge = smf.ols(&quot;std_judge_score&quot; + formula, data=df)
+    result_judge = model_judge.fit()
+    
+    df[&#x27;resid_judge&#x27;] = result_judge.resid
+
+   
+    # 4. 结果提取 (明星特征的影响)
+    
+    def extract_ols_results(res, model_name):
+        summary = pd.DataFrame({
+            &#x27;Factor&#x27;: res.params.index,
+            &#x27;Coefficient&#x27;: res.params.values,
+            &#x27;P-value&#x27;: res.pvalues.values,
+            &#x27;CI_Lower&#x27;: res.conf_int()[0].values,
+            &#x27;CI_Upper&#x27;: res.conf_int()[1].values,
+            &#x27;Model&#x27;: model_name
+        })
+        # 移除截距项，只看特征
+        summary = summary[summary[&#x27;Factor&#x27;] != &#x27;Intercept&#x27;]
+        return summary
+
+    df_res_fan = extract_ols_results(result_fan, &quot;Fan Preference&quot;)
+    df_res_judge = extract_ols_results(result_judge, &quot;Judge Preference&quot;)
+    df_combined = pd.concat([df_res_fan, df_res_judge])
+
+    
+    # 5. 职业舞伴排名 (基于平均残差)
+    
+    # 逻辑：舞伴的得分为其所有搭档的“超预期表现”的平均值
+    
+    pro_stats = df.groupby(&#x27;pro_partner&#x27;)[[&#x27;resid_fan&#x27;, &#x27;resid_judge&#x27;]].agg([&#x27;mean&#x27;, &#x27;count&#x27;])
+    pro_stats.columns = [&#x27;Fan_Boost&#x27;, &#x27;Count&#x27;, &#x27;Judge_Boost&#x27;, &#x27;Count_Judge&#x27;]
+    
+    # 过滤掉只带过1-2个明星的舞伴（样本太少不稳定），只看带过3个以上的
+    
+    pro_stats_filtered = pro_stats[pro_stats[&#x27;Count&#x27;] &gt;= 3].copy()
+    
+    # 按粉丝增益排名
+    df_pro_ranking = pro_stats_filtered.sort_values(&#x27;Fan_Boost&#x27;, ascending=False).reset_index()
+    
+    return df_combined, df_pro_ranking
+
+
+# 执行与可视化
+
+data_file = &#x27;dwts_modeling_data_final.csv&#x27;
+df_results, df_pro_ranking = run_robust_analysis(data_file)
+
+if df_results is not None:
+    # 清洗名称
+    df_results[&#x27;Factor_Clean&#x27;] = df_results[&#x27;Factor&#x27;].replace({
+        &quot;age_std&quot;: &quot;Age (Standardized)&quot;,
+        &quot;is_international&quot;: &quot;Intl. Status&quot;,
+        &quot;C(industry_group, Treatment(reference=&#x27;Actor&#x27;))[T.Athlete]&quot;: &quot;Athlete&quot;,
+        &quot;C(industry_group, Treatment(reference=&#x27;Actor&#x27;))[T.Musician]&quot;: &quot;Musician&quot;,
+        &quot;C(industry_group, Treatment(reference=&#x27;Actor&#x27;))[T.Other]&quot;: &quot;Other Industry&quot;,
+        &quot;C(industry_group, Treatment(reference=&#x27;Actor&#x27;))[T.TV Personality]&quot;: &quot;TV Personality&quot;
+    })
+
+    # 1. 打印特征影响结果
+    print(&quot;\n--- 明星特征影响分析 (OLS Coefficients) ---&quot;)
+    print(df_results[[&#x27;Model&#x27;, &#x27;Factor_Clean&#x27;, &#x27;Coefficient&#x27;, &#x27;P-value&#x27;]].round(4))
+    
+    # 2. 打印舞伴排名
+    print(&quot;\n--- 职业舞伴&#x27;带飞&#x27;能力排名 (Top 10 based on Residuals) ---&quot;)
+    print(&quot;Fan_Boost &gt; 0 表示该舞伴能让明星获得比预期更多的粉丝票&quot;)
+    print(df_pro_ranking[[&#x27;pro_partner&#x27;, &#x27;Fan_Boost&#x27;, &#x27;Judge_Boost&#x27;, &#x27;Count&#x27;]].head(10))
+    
+    # 保存
+    df_results.to_csv(&#x27;regression_results_robust.csv&#x27;, index=False)
+    df_pro_ranking.to_csv(&#x27;pro_partner_ranking_robust.csv&#x27;, index=False)
+
+    # 3. 可视化
+    plt.figure(figsize=(10, 6))
+    plt.style.use(&#x27;default&#x27;)
+    plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27;
+    
+    sns.barplot(
+        data=df_results, 
+        x=&#x27;Coefficient&#x27;, 
+        y=&#x27;Factor_Clean&#x27;, 
+        hue=&#x27;Model&#x27;, 
+        palette=[&#x27;#E64B35&#x27;, &#x27;#4DBBD5&#x27;]
+    # palette可以选择其他调色板, 如 &#x27;viridis&#x27;, &#x27;plasma&#x27;, &#x27;magma&#x27;, &#x27;cividis&#x27; &#x27;mako&#x27;, &#x27;rocket&#x27;, &#x27;crest&#x27;, &#x27;muted&#x27; 等。
+    )
+    
+    plt.axvline(0, color=&#x27;black&#x27;, linewidth=0.8, linestyle=&#x27;--&#x27;)
+    plt.title(&#x27;F. Impact of Celebrity Characteristics (OLS Robust Model)&#x27;, fontsize=12, weight=&#x27;bold&#x27;, loc=&#x27;left&#x27;, pad=15)
+    plt.xlabel(&#x27;Effect Size (Coefficient)&#x27;, fontsize=10)
+    plt.ylabel(&#x27;&#x27;)
+    plt.legend(title=None)
+    plt.tight_layout()
+    plt.show()
+</pre></details><details><summary>Code cell 4</summary><pre></pre></details><details><summary>Code cell 5</summary><pre></pre></details></html>

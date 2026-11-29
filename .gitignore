@@ -1,0 +1,6 @@
+# WorkBuddy internal files
+.workbuddy/
+.wbapp_*.genie
+
+# macOS
+.DS_Store

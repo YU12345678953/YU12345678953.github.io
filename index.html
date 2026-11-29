@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yu Dong — Portfolio</title>
+<style>
+    :root {
+        --paper: #f8f5f0;
+        --ink: #202735;
+        --accent: #b95036;
+        --muted: #787771
+    }
+
+    * {
+        box-sizing: border-box
+    }
+
+    html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 110px
+    }
+
+    body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: Arial, Helvetica, sans-serif
+    }
+
+    a {
+        color: inherit;
+        text-decoration: none
+    }
+
+    header {
+        position: sticky;
+        top: 16px;
+        z-index: 10;
+        max-width: 1216px;
+        margin: 20px auto;
+        background: #faf8f4ed;
+        border: 1px solid #e8e3da;
+        border-radius: 18px;
+        padding: 18px 26px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        backdrop-filter: blur(15px);
+        box-shadow: 0 4px 12px #30271904
+    }
+
+    .brand {
+        font-size: 18px;
+        font-weight: 800
+    }
+
+    .brand span {
+        color: var(--accent)
+    }
+
+    nav {
+        display: flex;
+        gap: 25px;
+        font-size: 14px;
+        font-weight: 600
+    }
+
+    .contact-link {
+        background: var(--accent);
+        color: white;
+        border-radius: 30px;
+        padding: 13px 22px;
+        font-size: 14px
+    }
+
+    main {
+        max-width: 1160px;
+        margin: auto;
+        padding: 0 22px
+    }
+
+    .hero {
+        padding: 90px 0 86px;
+        display: grid;
+        grid-template-columns: 1fr 280px;
+        gap: 80px;
+        align-items: center
+    }
+
+    .eyebrow {
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        font-size: 12px;
+        color: var(--accent);
+        font-weight: 700
+    }
+
+    h1 {
+        font-size: clamp(48px, 6vw, 80px);
+        letter-spacing: -4px;
+        line-height: 1.06;
+        margin: 24px 0
+    }
+
+    h1 span {
+        color: var(--accent)
+    }
+
+    .intro {
+        color: var(--muted);
+        font-size: 17px;
+        line-height: 1.8;
+        max-width: 540px
+    }
+
+    .hero-links {
+        display: flex;
+        gap: 28px;
+        margin-top: 30px;
+        font-weight: 700;
+        font-size: 14px
+    }
+
+    .hero-links a {
+        border-bottom: 1px solid var(--accent);
+        padding-bottom: 7px
+    }
+
+    .portrait {
+        position: relative;
+        overflow: hidden;
+        width: 280px;
+        height: 280px;
+        border-radius: 0;
+        background: #eae6dd;
+        display: grid;
+        place-content: center;
+        text-align: center;
+        color: #939087;
+        font-size: 14px;
+        gap: 15px
+    }
+
+    .portrait svg {
+        margin: auto;
+        width: 65px;
+        stroke: #b5b0a6;
+        fill: none;
+        stroke-width: 1
+    }
+
+    section {
+        padding: 48px 0 34px;
+        border-top: 1px solid #e4dfd5
+    }
+
+    .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 27px
+    }
+
+    h2 {
+        font-size: 32px;
+        letter-spacing: -1px;
+        margin: 0
+    }
+
+    .section-head p {
+        font-size: 14px;
+        color: var(--muted)
+    }
+
+    .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 26px
+    }
+
+    .card {
+        background: #fff;
+        border-radius: 15px;
+        overflow: hidden;
+        min-height: 330px
+    }
+
+    .cover {
+        height: 175px;
+        background: #ece9e2;
+        display: grid;
+        place-items: center;
+        color: #a6a196;
+        font-size: 12px;
+        letter-spacing: 2px;
+        text-transform: uppercase
+    }
+
+    .card:nth-child(2) .cover {
+        background: #e8e9e5
+    }
+
+    .card:nth-child(3) .cover {
+        background: #eee5dd
+    }
+
+    .card-body {
+        padding: 25px
+    }
+
+    .card h3 {
+        font-size: 20px;
+        margin: 0 0 15px
+    }
+
+    .line {
+        height: 7px;
+        background: #efede8;
+        border-radius: 9px;
+        margin: 10px 0;
+        width: 90%
+    }
+
+    .line.short {
+        width: 60%
+    }
+
+    .tag {
+        display: inline-block;
+        font-size: 11px;
+        color: #9b604f;
+        background: #f9efeb;
+        padding: 5px 7px;
+        margin-top: 16px;
+        letter-spacing: .6px
+    }
+
+    .about {
+        display: grid;
+        grid-template-columns: 1fr 2fr;
+        gap: 80px;
+        padding: 60px 0
+    }
+
+    .about p {
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.9;
+        font-size: 17px
+    }
+
+    .contact {
+        padding: 70px 0 80px
+    }
+
+    .contact h2 {
+        font-size: 48px;
+        margin-bottom: 20px
+    }
+
+    .contact p {
+        color: var(--muted)
+    }
+
+    footer {
+        display: flex;
+        justify-content: space-between;
+        padding: 26px 0;
+        border-top: 1px solid #e4dfd5;
+        color: var(--muted);
+        font-size: 12px
+    }
+
+    a:hover {
+        color: var(--accent)
+    }
+
+    .contact-link:hover {
+        color: white;
+        background: #a3422c
+    }
+
+    @media(max-width:800px) {
+        header {
+            margin: 12px;
+            top: 8px;
+            padding: 16px
+        }
+
+        nav {
+            gap: 12px;
+            flex-wrap: wrap;
+            justify-content: center;
+            font-size: 12px
+        }
+
+        .contact-link {
+            display: none
+        }
+
+        .brand {
+            margin-right: 18px;
+            white-space: nowrap
+        }
+
+        .hero {
+            grid-template-columns: 1fr;
+            gap: 30px;
+            padding: 55px 0
+        }
+
+        .portrait {
+            display: none
+        }
+
+        h1 {
+            letter-spacing: -2px
+        }
+
+        .grid {
+            grid-template-columns: 1fr 1fr
+        }
+
+        .about {
+            gap: 30px
+        }
+
+        .section-head {
+            display: block
+        }
+
+        .contact h2 {
+            font-size: 36px
+        }
+    }
+
+    @media(max-width:520px) {
+        .grid {
+            grid-template-columns: 1fr
+        }
+
+        .about {
+            grid-template-columns: 1fr
+        }
+
+        nav {
+            gap: 10px
+        }
+
+        h2 {
+            font-size: 28px
+        }
+    }
+
+    @media(prefers-reduced-motion:reduce) {
+        html {
+            scroll-behavior: auto
+        }
+    }
+.experience-row{display:grid;grid-template-columns:100px 1fr auto;align-items:center;gap:30px;padding:30px 0;border-bottom:1px solid #e4dfd5}.experience-row:last-child{border-bottom:0}.experience-logo{width:100px;height:70px;display:flex;align-items:center;justify-content:center}.experience-logo img{max-width:94px;max-height:62px;width:100%;object-fit:contain}.experience-body h3{margin:0 0 10px;font-size:23px;letter-spacing:-.4px}.experience-body p{margin:0;font-size:16px;color:var(--muted)}.experience-date{margin:0;align-self:start;padding-top:5px;color:var(--muted);font-size:14px}.experience-project{display:inline-block;margin-top:15px;font-size:14px;color:var(--accent);border-bottom:1px solid #d9b5a9;padding-bottom:4px}@media(max-width:600px){.experience-row{grid-template-columns:70px 1fr;gap:18px}.experience-logo{width:70px}.experience-date{grid-column:2;padding:0;margin-top:-4px}.experience-body h3{font-size:20px}}</style><link rel="stylesheet" href="compact.css">
+<body class="portfolio-home"><header>
+    <nav aria-label="Main navigation"><a href="#publications">Publications</a><a href="#industry">Industry Experience</a><a
+            href="#research">Research</a><a href="#projects">Projects</a></nav><a class="contact-link"
+        href="mailto:yd206@duke.edu">Contact</a>
+</header>
+<main id="home">
+    <div class="hero">
+        <div>
+            
+            <h1>Yu Dong <span lang="zh"
+                    style="font-size:22px;font-weight:400;letter-spacing:2px;color:var(--muted);white-space:nowrap;vertical-align:baseline">东语</span>
+            </h1>
+            <p class="intro">Duke Kunshan University &amp; Duke University · Class of 2027<br>Data Science</p>
+            <p class="intro" style="margin-top:22px"><strong style="color:var(--ink);font-size:14px">RESEARCH
+                    INTERESTS</strong><br>Data-Driven Decision Making<br>Healthcare AI</p>
+            <div class="hero-links"><a href="assets/Yu-Dong-CV.pdf"
+                    target="_blank" rel="noopener" aria-label="View Yu Dong’s CV as a PDF">View CV</a></div>
+            <p id="contact" style="margin-top:24px;font-size:15px;color:var(--muted)">Contact: <a
+                    href="mailto:yd206@duke.edu">yd206@duke.edu</a></p>
+        </div>
+        <div class="portrait"><img src="assets/yu-dong.jpg" alt="Yu Dong at Duke University"
+                style="position:absolute;width:100%;height:100%;object-fit:cover;object-position:53% 58%;display:block;transform:scale(1.4);transform-origin:53% 59%">
+        </div>
+    </div>
+    <div id="work"></div>
+    <section id="publications">
+        <div class="section-head">
+            <h2>Publications</h2>
+            <p>Peer-reviewed research</p>
+        </div>
+        <article id="genai-publication" style="scroll-margin-top:110px;padding:28px 0 32px;max-width:960px">
+            <p class="eyebrow" style="margin-top:0">SOUPS 2026</p>
+            <h3 style="font-size:25px;line-height:1.45;letter-spacing:-.4px;margin:14px 0"><a
+                    href="https://dl.acm.org/doi/10.5555/3845315.3845348" target="_blank" rel="noopener">Understanding
+                    U.S. Users’ Security and Privacy Transparency Needs for Consumer-Facing Generative AI</a></h3>
+            <p style="font-size:16px;line-height:1.8">Jiaxun Cao, <strong>Yu Dong*</strong>, Chunxi Zhan*, Rithvik Neti,
+                Sai Teja Peddinti, and Pardis Emami-Naeini</p>
+            <p style="color:#787771;line-height:1.5">Proceedings of the Twenty-Second USENIX Conference on Usable
+                Privacy and Security (SOUPS ’26), Article 33, pp. 647–664. Published October 14, 2026.</p>
+            <p style="font-size:14px;color:#787771">* Equal contribution</p>
+        </article>
+    </section>
+    <section id="industry"><div class="section-head"><h2>Industry Experience</h2></div><div class="experience-list"><article class="experience-row"><div class="experience-logo"><img src="assets/飞猪.png" alt="Fliggy logo"></div><div class="experience-body"><h3>Fliggy Travel, Alibaba E-commerce Business Group</h3><p>Business Intelligence Intern</p></div><p class="experience-date">June–August 2026</p></article><article class="experience-row"><div class="experience-logo"><img src="assets/efund.svg" alt="E Fund logo"></div><div class="experience-body"><h3>E Fund Management Co., Ltd. </h3><p>Data Intern</p><a class="experience-project" href="https://github.com/YU12345678953/esg-agent" target="_blank" rel="noopener">ESG Agent · GitHub</a></div><p class="experience-date">May–June 2026</p></article></div></section>
+    <section id="research">
+        <div class="section-head">
+            <h2>Research</h2>
+        </div>
+        <div class="grid">
+            <article class="card"><a href="ecg.html"><img src="ecg-assets/cover.png" alt="Illustrative ECG waveform"
+                        style="width:100%;height:175px;object-fit:cover;object-position:center 40%">
+                    <div class="card-body">
+                        <h3>ECG Signal Analysis and Its Association with Hyperkalemia</h3>
+                        <p style="font-size:12px;color:#787771">ONGOING · UNDERGRADUATE RESEARCH</p>
+                        <span class="tag">SIGNAL PROCESSING</span> <span
+                            class="tag">STATISTICAL MODELING</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="https://dl.acm.org/doi/10.5555/3845315.3845348" target="_blank" rel="noopener"><img src="assets/genai-privacy.png"
+                        alt="Illustration of security and privacy in artificial intelligence"
+                        style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Understanding U.S. Users’ Security and Privacy Transparency Needs for Consumer-Facing Generative AI</h3>
+                        <p style="font-size:12px;color:#787771">INSPIRE LAB · SOUPS 2026</p>
+                        <span class="tag">HUMAN-COMPUTER
+                            INTERACTION</span> <span class="tag">USABLE PRIVACY</span>
+                    </div>
+                </a></article>
+        </div>
+    </section>
+    <section id="projects">
+        <div class="section-head">
+            <h2>Projects</h2>
+        </div>
+        <div class="grid">
+            <article class="card"><a href="stats402.html"><img src="stats402-assets/cover.png"
+                        alt="Clinical monitor showing physiological waveforms"
+                        style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Offline Reinforcement Learning for Furosemide Dosing</h3>
+                        <p style="font-size:12px;color:#787771">NOVEMBER 2026 · STATS402</p><span class="tag">OFFLINE
+                            RL</span> <span class="tag">HEALTH DATA SCIENCE</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="cs402.html"><img src="cs402-assets/cover.png"
+                        alt="Autonomous vehicle sensing traffic, pedestrians, and road boundaries"
+                        style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>A Survey of VLA Models for Autonomous Driving</h3>
+                        <p style="font-size:12px;color:#787771">OCTOBER 2026 · CS402 FINAL PROJECT</p><span
+                            class="tag">SURVEY</span> <span class="tag">ARTIFICIAL INTELLIGENCE</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="mcm.html"><img src="mcm-assets/cover.png" alt="Dancing with the Stars stage"
+                        style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Behind the Votes: Modeling Fairness & Suspense</h3>
+                        <p style="font-size:12px;color:#787771">2026 · MCM PROBLEM C · HONORABLE MENTION</p><span
+                            class="tag">BAYESIAN MODELING</span> <span class="tag">SIMULATION</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="stats211.html"><img src="stats211-assets/cover.png" alt="S&P market chart"
+                        style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Bayesian Tail Risk: S&P 500 VaR & Expected Shortfall</h3>
+                        <p style="font-size:12px;color:#787771">MAY 2025 · STAT211 FINAL PROJECT</p><span
+                            class="tag">BAYESIAN INFERENCE</span> <span class="tag">PYTHON</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="cs201.html"><img src="cs201-assets/cover.svg"
+                        alt="Data structure tree illustration" style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Process a Database File About People’s Information</h3>
+                        <p style="font-size:12px;color:#787771">OCTOBER 2024 · CS201 FINAL PROJECT</p><span
+                            class="tag">JAVA</span> <span class="tag">DATA STRUCTURES</span>
+                    </div>
+                </a></article>
+            <article class="card"><a href="sleep.html"><img src="sleep-assets/cover.png"
+                        alt="Smartwatch showing sleep stages" style="width:100%;height:175px;object-fit:cover">
+                    <div class="card-body">
+                        <h3>Evaluation for Sleep Quality, Core Sleep and Deep Sleep</h3>
+                        <p style="font-size:12px;color:#787771">OCTOBER 2023 · STAT102 FINAL PROJECT</p><span
+                            class="tag">PYTHON</span> <span class="tag">MACHINE LEARNING</span>
+                    </div>
+                </a></article>
+        </div>
+    </section>
+    <footer><span>© Yu Dong · Portfolio</span><a href="#home">Back to top</a></footer>
+</main>
+
+</html>

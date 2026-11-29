@@ -1,0 +1,591 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>q2_results_version.ipynb</title><style>body{font:16px Arial;background:#f8f5f0;color:#202735;max-width:1100px;margin:30px auto;padding:20px}pre{white-space:pre;overflow:auto;background:#fff;padding:20px;line-height:1.6;font-size:14px}details{margin:15px 0}summary{cursor:pointer}</style><a href="../../../mcm.html#code">Back to project</a><h1>Q2 · Voting-Rule Counterfactual Simulation</h1><p>q2_results_version.ipynb</p><details><summary>Code cell 1</summary><pre>import pandas as pd
+df_perf =pd.read_csv(&quot;derive 3.csv&quot;)
+df_perf</pre></details><details><summary>Code cell 2</summary><pre>import pandas as pd
+import numpy as np
+from scipy.stats import rankdata
+import re
+
+
+# 第一部分：环境重建与数据准备
+
+
+def get_data_environment(raw_data_path, estimates_path):
+    &quot;&quot;&quot;
+    重新生成 df_long 并加载 df_estimates，为问题二做准备
+    &quot;&quot;&quot;
+    # 1. 读取原始数据并生成 df_long
+    print(&quot;正在重新读取原始数据并生成基础表 (df_long)...&quot;)
+    df_raw = pd.read_csv(raw_data_path)
+    df_raw.columns = [c.strip().lower() for c in df_raw.columns]
+
+    # 简单的解析函数
+    def parse_elim(x):
+        if pd.isna(x): return 99
+        match = re.search(r&#x27;week (\d+)&#x27;, str(x).lower())
+        if match: return int(match.group(1))
+        return 99
+    
+    df_raw[&#x27;elim_week&#x27;] = df_raw[&#x27;results&#x27;].apply(parse_elim)
+    
+    long_data = []
+    # 自动探测周数列
+    week_cols = [c for c in df_raw.columns if &#x27;week&#x27; in c and &#x27;judge&#x27; in c]
+    weeks = sorted(list(set([int(re.search(r&#x27;week(\d+)&#x27;, c).group(1)) for c in week_cols if re.search(r&#x27;week(\d+)&#x27;, c)])))
+    
+    for _, row in df_raw.iterrows():
+        for w in weeks:
+            scores = []
+            for j in range(1, 5):
+                col = f&#x27;week{w}_judge{j}_score&#x27;
+                if col in df_raw.columns:
+                    val = row[col]
+                    try:
+                        s = float(val)
+                        if s &gt; 0: scores.append(s)
+                    except: pass
+            
+            if scores:
+                long_data.append({
+                    &#x27;season&#x27;: row[&#x27;season&#x27;],
+                    &#x27;week&#x27;: w,
+                    &#x27;contestant&#x27;: row[&#x27;celebrity_name&#x27;],
+                    &#x27;total_judge_score&#x27;: sum(scores),
+                    &#x27;is_eliminated&#x27;: (row[&#x27;elim_week&#x27;] == w)
+                })
+    
+    df_long = pd.DataFrame(long_data)
+    
+    # 2. 读取问题一生成的粉丝投票估算结果
+    print(f&quot;正在加载问题一的估算结果: {estimates_path} ...&quot;)
+    try:
+        df_est = pd.read_csv(estimates_path)
+    except FileNotFoundError:
+        print(&quot;错误：找不到 fan_vote_estimates_final.csv，请确认该文件是否在当前目录下。&quot;)
+        return None, None
+
+    # 3. 合并数据
+    print(&quot;正在合并数据...&quot;)
+    # 确保列名一致，防止因空格导致合并失败
+    df_long[&#x27;contestant&#x27;] = df_long[&#x27;contestant&#x27;].str.strip()
+    df_est[&#x27;contestant&#x27;] = df_est[&#x27;contestant&#x27;].str.strip()
+    
+    df_merged = pd.merge(
+        df_long,
+        df_est[[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;contestant&#x27;, &#x27;est_fan_vote_share&#x27;]], 
+        on=[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;contestant&#x27;],
+        how=&#x27;inner&#x27;
+    )
+    
+    print(f&quot;环境准备完毕。合并后数据形状: {df_merged.shape}&quot;)
+    return df_merged
+
+
+# 第二部分：反事实模拟器
+
+
+class CounterfactualSimulator:
+    def __init__(self, df_merged):
+        self.df = df_merged.copy()
+        
+    def _calculate_rank_score(self, df_week):
+        # 评委排名 (分数越高，Rank值越小/好)
+        j_ranks = rankdata(-df_week[&#x27;total_judge_score&#x27;], method=&#x27;min&#x27;)
+        # 粉丝排名 (份额越高，Rank值越小/好)
+        f_ranks = rankdata(-df_week[&#x27;est_fan_vote_share&#x27;], method=&#x27;min&#x27;)
+        return j_ranks + f_ranks # Sum 越小越好，越大越危险
+
+    def _calculate_percent_score(self, df_week):
+        total_j = df_week[&#x27;total_judge_score&#x27;].sum()
+        if total_j == 0: total_j = 1
+        j_percent = df_week[&#x27;total_judge_score&#x27;] / total_j
+        f_percent = df_week[&#x27;est_fan_vote_share&#x27;]
+        return j_percent + f_percent # Sum 越大越好，越小越危险
+
+    def simulate_week(self, df_week):
+        results = {}
+        
+        # --- 1. Rank Rule (排名制) ---
+        # 淘汰 Rank Sum 最大者
+        rank_sums = self._calculate_rank_score(df_week)
+        # argmax 找出最大值的索引
+        worst_idx_rank = np.argmax(rank_sums)
+        results[&#x27;eliminated_rank&#x27;] = df_week.iloc[worst_idx_rank][&#x27;contestant&#x27;]
+        
+        # --- 2. Percent Rule (百分比制) ---
+        # 淘汰 Total Percent 最小者
+        percents = self._calculate_percent_score(df_week)
+        # argmin 找出最小值的索引
+        worst_idx_pct = np.argmin(percents)
+        results[&#x27;eliminated_percent&#x27;] = df_week.iloc[worst_idx_pct][&#x27;contestant&#x27;]
+        
+        # --- 3. Judge Save Rule (排名制 + 评委拯救) ---
+        # 找出 Rank Sum 最大的两个 (Bottom 2)
+        sorted_indices = np.argsort(rank_sums)
+        bottom2_indices = sorted_indices[-2:] 
+        
+        if len(bottom2_indices) &lt; 2:
+            results[&#x27;eliminated_save&#x27;] = results[&#x27;eliminated_rank&#x27;]
+        else:
+            # 获取这两人
+            idx1, idx2 = bottom2_indices[0], bottom2_indices[1]
+            # 比较评委分，分高的幸存 -&gt; 分低的被淘汰
+            s1 = df_week.iloc[idx1][&#x27;total_judge_score&#x27;]
+            s2 = df_week.iloc[idx2][&#x27;total_judge_score&#x27;]
+            
+            elim_idx = idx1 if s1 &lt; s2 else idx2
+            results[&#x27;eliminated_save&#x27;] = df_week.iloc[elim_idx][&#x27;contestant&#x27;]
+            
+        return results
+
+    def run_simulation(self):
+        simulation_log = []
+        # 只处理实际发生过淘汰的周次，或者处理所有周次
+        groups = self.df.groupby([&#x27;season&#x27;, &#x27;week&#x27;])
+        
+        for (season, week), group in groups:
+            if len(group) &gt; 1:
+                # 获取该周实际被淘汰者
+                actual_elim = group[group[&#x27;is_eliminated&#x27;] == True][&#x27;contestant&#x27;].values
+                actual_elim_str = &quot;, &quot;.join(actual_elim) if len(actual_elim) &gt; 0 else &quot;None&quot;
+                
+                # 运行模拟
+                sim_res = self.simulate_week(group)
+                
+                # 标记当前赛季原本规则
+                if season &lt;= 2: rule = &#x27;Rank&#x27;
+                elif season &lt;= 27: rule = &#x27;Percent&#x27;
+                else: rule = &#x27;Rank+Save&#x27;
+                    
+                simulation_log.append({
+                    &#x27;season&#x27;: season,
+                    &#x27;week&#x27;: week,
+                    &#x27;actual_eliminated&#x27;: actual_elim_str,
+                    &#x27;original_rule&#x27;: rule,
+                    &#x27;sim_eliminated_rank&#x27;: sim_res[&#x27;eliminated_rank&#x27;],
+                    &#x27;sim_eliminated_percent&#x27;: sim_res[&#x27;eliminated_percent&#x27;],
+                    &#x27;sim_eliminated_save&#x27;: sim_res[&#x27;eliminated_save&#x27;]
+                })
+        return pd.DataFrame(simulation_log)
+
+
+# 第三部分：执行入口
+
+
+# 1. 配置文件路径 (请确保这两个文件在当前目录下)
+raw_file = &#x27;2026_MCM_Problem_C_Data.csv&#x27;
+estimates_file = &#x27;fan_vote_estimates_final.csv&#x27; # 或者是 &#x27;fan_vote_estimates.csv&#x27;
+
+# 2. 准备数据
+df_merged = get_data_environment(raw_file, estimates_file)
+
+if df_merged is not None:
+    # 3. 运行模拟
+    simulator = CounterfactualSimulator(df_merged)
+    df_sim_results = simulator.run_simulation()
+
+    # 4. 结果展示
+    print(&quot;\n--- 反事实模拟结果预览 ---&quot;)
+    print(df_sim_results[[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;actual_eliminated&#x27;, &#x27;original_rule&#x27;, &#x27;sim_eliminated_rank&#x27;, &#x27;sim_eliminated_percent&#x27;]].head())
+
+
+    # 6. 保存结果
+    df_sim_results.to_csv(&#x27;simulation_results_Q2.csv&#x27;, index=False)
+    print(&quot;\n结果已保存至 &#x27;simulation_results_Q2.csv&#x27;&quot;)</pre></details><details><summary>Code cell 3</summary><pre>import matplotlib.pyplot as plt
+import seaborn as sns
+import pandas as pd
+import numpy as np
+
+# ==========================================
+# 步骤 2.1: 宏观统计与可视化 (Macro Statistics &amp; Visualization)
+# ==========================================
+
+# --- 1. 设置绘图风格 ---
+plt.style.use(&#x27;default&#x27;) # 重置为默认
+plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27; 
+plt.rcParams[&#x27;font.size&#x27;] = 10
+plt.rcParams[&#x27;axes.linewidth&#x27;] = 1.0
+plt.rcParams[&#x27;axes.edgecolor&#x27;] = &#x27;#333333&#x27;
+plt.rcParams[&#x27;xtick.major.width&#x27;] = 1.0
+plt.rcParams[&#x27;ytick.major.width&#x27;] = 1.0
+plt.rcParams[&#x27;xtick.color&#x27;] = &#x27;#333333&#x27;
+plt.rcParams[&#x27;ytick.color&#x27;] = &#x27;#333333&#x27;
+plt.rcParams[&#x27;figure.dpi&#x27;] = 150 
+
+# --- 2. 定义颜色 (可在此处修改!) ---
+COLOR_RANK_BIAS = &#x27;#E64B35&#x27;  # 红色系 (代表 Rank 偏向)
+COLOR_PCT_BIAS  = &#x27;#4DBBD5&#x27;  # 蓝色系 (代表 Percent 偏向)
+COLOR_CONSISTENT = &#x27;#00A087&#x27; # 绿色系 (一致)
+COLOR_FLIP       = &#x27;#3C5488&#x27; # 深蓝 (翻转)
+
+# --- 3. 计算宏观统计数据 ---
+# 找出结果不一致的周次
+diff_df = df_sim_results[df_sim_results[&#x27;sim_eliminated_rank&#x27;] != df_sim_results[&#x27;sim_eliminated_percent&#x27;]].copy()
+total_weeks = len(df_sim_results)
+flip_weeks = len(diff_df)
+flip_rate = flip_weeks / total_weeks
+
+print(f&quot;--- Macro Analysis Report ---&quot;)
+print(f&quot;Total Simulated Weeks: {total_weeks}&quot;)
+print(f&quot;Inconsistent Results (Flips): {flip_weeks}&quot;)
+print(f&quot;Flip Rate: {flip_rate:.2%}&quot;)
+
+# 计算偏向性 (Bias Analysis)
+bias_log = []
+for idx, row in diff_df.iterrows():
+    # 获取当周数据
+    week_data = df_merged[(df_merged[&#x27;season&#x27;] == row[&#x27;season&#x27;]) &amp; (df_merged[&#x27;week&#x27;] == row[&#x27;week&#x27;])]
+    
+    # 找到 Rank 淘汰者的评委分
+    rank_loser = row[&#x27;sim_eliminated_rank&#x27;]
+    try:
+        score_rank = week_data[week_data[&#x27;contestant&#x27;] == rank_loser][&#x27;total_judge_score&#x27;].values[0]
+    except: score_rank = 0
+    
+    # 找到 Percent 淘汰者的评委分
+    pct_loser = row[&#x27;sim_eliminated_percent&#x27;]
+    try:
+        score_pct = week_data[week_data[&#x27;contestant&#x27;] == pct_loser][&#x27;total_judge_score&#x27;].values[0]
+    except: score_pct = 0
+    
+    if score_rank &gt; score_pct:
+        bias_log.append(&quot;Rank Eliminates Higher Score&quot;) # Rank 更偏向粉丝(淘汰了分高的)
+    elif score_rank &lt; score_pct:
+        bias_log.append(&quot;Percent Eliminates Higher Score&quot;) # Percent 更偏向粉丝
+    else:
+        bias_log.append(&quot;Same Judge Score&quot;)
+
+diff_df[&#x27;bias_type&#x27;] = bias_log
+bias_counts = pd.Series(bias_log).value_counts()
+
+print(&quot;\nBias Distribution (in Flip Weeks):&quot;)
+print(bias_counts)
+
+# --- 4. 绘图---
+
+fig, axes = plt.subplots(1, 2, figsize=(10, 4.5))
+
+# 图 1: 一致性比例 (Pie Chart)
+# 数据
+sizes = [total_weeks - flip_weeks, flip_weeks]
+labels = [f&#x27;Consistent\n({(1-flip_rate):.1%})&#x27;, f&#x27;Outcome Flip\n({flip_rate:.1%})&#x27;]
+colors = [COLOR_CONSISTENT, COLOR_FLIP]
+explode = (0, 0.08)  # 突出显示 Flip 部分
+
+axes[0].pie(sizes, explode=explode, labels=labels, colors=colors,
+        autopct=&#x27;&#x27;, shadow=False, startangle=140, 
+        textprops={&#x27;fontsize&#x27;: 10, &#x27;weight&#x27;: &#x27;bold&#x27;})
+axes[0].set_title(&#x27;A. Sensitivity of Elimination to Rules&#x27;, fontsize=12, pad=15, loc=&#x27;left&#x27;, weight=&#x27;bold&#x27;)
+
+# 图 2: 偏向性分析 (Bar Chart)
+# 只展示 &quot;Rank Eliminates Higher Score&quot; 和 &quot;Percent Eliminates Higher Score&quot;
+count_rank_bias = bias_counts.get(&quot;Rank Eliminates Higher Score&quot;, 0)
+count_pct_bias = bias_counts.get(&quot;Percent Eliminates Higher Score&quot;, 0)
+
+bars = [&#x27;Rank System\nEliminates Merit&#x27;, &#x27;Percent System\nEliminates Merit&#x27;]
+counts = [count_rank_bias, count_pct_bias]
+bar_colors = [COLOR_RANK_BIAS, COLOR_PCT_BIAS]
+
+axes[1].bar(bars, counts, color=bar_colors, width=0.6, edgecolor=&#x27;black&#x27;, linewidth=0.5)
+
+# 添加数值标签
+for i, v in enumerate(counts):
+    axes[1].text(i, v + 1, str(v), ha=&#x27;center&#x27;, fontweight=&#x27;bold&#x27;, fontsize=10)
+
+axes[1].set_ylabel(&#x27;Number of Occurrences&#x27;, fontsize=10)
+axes[1].set_title(&#x27;B. Systemic Bias in Disputed Weeks&#x27;, fontsize=12, pad=15, loc=&#x27;left&#x27;, weight=&#x27;bold&#x27;)
+axes[1].grid(axis=&#x27;y&#x27;, linestyle=&#x27;--&#x27;, alpha=0.3)
+axes[1].set_ylim(0, max(counts)*1.2) # 留出顶部空间
+
+# 调整布局
+plt.tight_layout()
+plt.subplots_adjust(wspace=0.3)
+plt.show()
+
+print(&quot;\n可视化分析:&quot;)
+print(&quot;图 A 展示了规则改变对结果的总体影响概率(Flip Rate)。&quot;)
+print(&quot;图 B 揭示了当结果不同时，哪种规则更容易淘汰&#x27;评委分更高&#x27;的选手（即更加无视专业评分）。&quot;)</pre></details><details><summary>Code cell 4</summary><pre># 1. 提取所有结果不一致的行
+# 条件: Rank规则下的淘汰者 != Percent规则下的淘汰者
+all_flipped_cases = df_sim_results[
+    df_sim_results[&#x27;sim_eliminated_rank&#x27;] != df_sim_results[&#x27;sim_eliminated_percent&#x27;]
+].copy()
+
+# 2. 整理表格列名
+# 我们保留赛季、周次、实际淘汰者、以及两种规则下的模拟淘汰者
+output_table = all_flipped_cases[[
+    &#x27;season&#x27;, &#x27;week&#x27;, &#x27;actual_eliminated&#x27;, 
+    &#x27;sim_eliminated_rank&#x27;, &#x27;sim_eliminated_percent&#x27;
+]]
+
+# 重命名列名，方便论文引用或查看
+output_table.columns = [
+    &#x27;Season&#x27;, &#x27;Week&#x27;, &#x27;Actual Eliminated&#x27;, 
+    &#x27;Eliminated (Rank System)&#x27;, &#x27;Eliminated (Percent System)&#x27;
+]
+
+# 3. 保存为 CSV
+output_table.to_csv(&#x27;flipped_cases_full.csv&#x27;, index=False)
+print(f&quot;成功提取 {len(output_table)} 个翻转案例，已保存为 &#x27;flipped_cases_full.csv&#x27;&quot;)</pre></details><details><summary>Code cell 5</summary><pre>
+# 步骤 2.3: 修正后的特定案例查找 (Corrected)
+
+
+# 1. 定义我们要查的“争议人物”
+targets = [&quot;Jerry Rice&quot;, &quot;Billy Ray Cyrus&quot;, &quot;Bristol Palin&quot;, &quot;Bobby Bones&quot;, &quot;Kelly Monaco&quot;]
+
+print(f&quot;--- 深度反事实扫描: {targets} ---\n&quot;)
+
+for star in targets:
+    # 在模拟结果中查找该选手的名字是否出现在“被淘汰者”列中
+    # 检查他是否在 Rank 规则下被淘汰
+    rank_elim_rows = df_sim_results[df_sim_results[&#x27;sim_eliminated_rank&#x27;] == star]
+    
+    # 检查他是否在 Percent 规则下被淘汰
+    pct_elim_rows = df_sim_results[df_sim_results[&#x27;sim_eliminated_percent&#x27;] == star]
+    
+    # 获取他的赛季信息 (从 df_merged 中找)
+    try:
+        season = df_merged[df_merged[&#x27;contestant&#x27;]==star][&#x27;season&#x27;].iloc[0]
+    except:
+        season = &quot;Unknown&quot;
+
+    print(f&quot;★ 选手: {star} (Season {season})&quot;)
+    
+    # 分析 Rank 规则结果
+    if len(rank_elim_rows) &gt; 0:
+        weeks = rank_elim_rows[&#x27;week&#x27;].values
+        print(f&quot;  [Rank规则] 结局: 淘汰! (在第 {weeks} 周)&quot;)
+    else:
+        print(f&quot;  [Rank规则] 结局: 安全 (全赛季幸存)&quot;)
+
+    # 分析 Percent 规则结果
+    if len(pct_elim_rows) &gt; 0:
+        weeks = pct_elim_rows[&#x27;week&#x27;].values
+        print(f&quot;  [Percent规则] 结局: 淘汰! (在第 {weeks} 周)&quot;)
+    else:
+        print(f&quot;  [Percent规则] 结局: 安全 (全赛季幸存)&quot;)
+        
+    print(&quot;-&quot; * 30)
+
+# 2. 寻找最佳论文示例：那些“命运被改写”的人
+# 找出所有在两种规则下结果不同的人
+flipped_cases = df_sim_results[
+    df_sim_results[&#x27;sim_eliminated_rank&#x27;] != df_sim_results[&#x27;sim_eliminated_percent&#x27;]
+]
+
+print(f&quot;\n--- 最佳论文示例：命运翻转的 {len(flipped_cases)} 个案例 ---&quot;)
+print(&quot;以下案例最适合用来证明规则的重要性：&quot;)
+# 显示前 5 个翻转案例
+print(flipped_cases[[&#x27;season&#x27;, &#x27;week&#x27;, &#x27;sim_eliminated_rank&#x27;, &#x27;sim_eliminated_percent&#x27;]].head(10))
+
+
+# 方案 A: 展示前 10 个 (Head)
+# print(&quot;\n--- 方案 A: 顺序展示 (前 5 个) ---&quot;)
+# print(output_table.head(5))
+
+# 方案 B: 随机抽样展示 (Random Sample)
+# 如果你想在论文中展示多样性，可以随机抽 5 个
+# print(&quot;\n--- 方案 B: 随机抽样展示 (5 个示例) ---&quot;)
+# print(output_table.sample(5, random_state=42)) # random_state 固定随机种子，保证每次结果一样
+
+# 方案 C: 按赛季筛选展示
+# 例如，只看第 20 赛季以后的翻转案例
+# print(&quot;\n--- 方案 C: 特定赛季筛选 (Season &gt; 20) ---&quot;)
+# print(output_table[output_table[&#x27;Season&#x27;] &gt; 20])</pre></details><details><summary>Code cell 6</summary><pre>import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+
+# ==========================================
+# 步骤 2.4: 特定案例命运对比可视化 (Status Heatmap)
+# ==========================================
+
+# 1. 准备数据
+# 根据你的截图手动整理的数据 (确保准确性)
+case_data = [
+    {&quot;Star&quot;: &quot;Jerry Rice (S2)&quot;, &quot;Rank System&quot;: &quot;Safe&quot;, &quot;Percent System&quot;: &quot;Eliminated (Wk 8)&quot;},
+    {&quot;Star&quot;: &quot;Billy Ray Cyrus (S4)&quot;, &quot;Rank System&quot;: &quot;Eliminated (Wk 8)&quot;, &quot;Percent System&quot;: &quot;Eliminated (Wk 8)&quot;},
+    {&quot;Star&quot;: &quot;Bristol Palin (S11)&quot;, &quot;Rank System&quot;: &quot;Eliminated (Wk 4)&quot;, &quot;Percent System&quot;: &quot;Eliminated (Wk 4)&quot;},
+    {&quot;Star&quot;: &quot;Bobby Bones (S27)&quot;, &quot;Rank System&quot;: &quot;Safe&quot;, &quot;Percent System&quot;: &quot;Eliminated (Wk 9)&quot;},
+    {&quot;Star&quot;: &quot;Kelly Monaco (S1)&quot;, &quot;Rank System&quot;: &quot;Safe&quot;, &quot;Percent System&quot;: &quot;Eliminated (Wk 15)&quot;}
+]
+
+df_cases = pd.DataFrame(case_data).set_index(&quot;Star&quot;)
+
+# 2. 转换为数值以便绘图 (Safe=1, Eliminated=0)
+df_plot = df_cases.applymap(lambda x: 1 if &quot;Safe&quot; in x else 0)
+
+# 3. 绘图
+plt.figure(figsize=(8, 4))
+plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27;
+
+# 自定义颜色: 绿色=Safe, 红色=Eliminated
+cmap = sns.color_palette([&quot;#E64B35&quot;, &quot;#00A087&quot;]) # Red, Green
+
+ax = sns.heatmap(df_plot, annot=df_cases, fmt=&quot;&quot;, cmap=cmap, 
+                 cbar=False, linewidths=1, linecolor=&#x27;white&#x27;,
+                 annot_kws={&quot;size&quot;: 10, &quot;weight&quot;: &quot;bold&quot;})
+
+# 调整标签
+ax.set_title(&quot;C. Counterfactual Fate of Controversial Stars&quot;, fontsize=12, weight=&#x27;bold&#x27;, pad=15, loc=&#x27;left&#x27;)
+ax.set_ylabel(&quot;&quot;)
+ax.xaxis.tick_top() 
+plt.yticks(rotation=0)
+
+plt.tight_layout()
+plt.show()
+
+print(&quot;可视化说明: 图 C 直观展示了特定选手在不同规则下的命运。绿色代表存活，红色代表被模型模拟淘汰。&quot;)</pre></details><details><summary>Code cell 7</summary><pre>import matplotlib.pyplot as plt
+import pandas as pd
+import seaborn as sns
+
+# ==========================================
+# 步骤 3: 子问题 2.3 - 评委拯救机制的影响分析
+# ==========================================
+
+# 1. 提取“评委拯救”发挥作用的案例
+# 条件: Rank规则淘汰者 != Rank+Save规则淘汰者
+# 这意味着评委介入了，把原本Rank垫底的人救了，淘汰了倒数第二
+saved_cases = df_sim_results[
+    df_sim_results[&#x27;sim_eliminated_rank&#x27;] != df_sim_results[&#x27;sim_eliminated_save&#x27;]
+].copy()
+
+print(f&quot;--- 评委拯救机制分析 (Judges&#x27; Save Impact) ---&quot;)
+print(f&quot;总模拟周次: {len(df_sim_results)}&quot;)
+print(f&quot;评委拯救机制改变结果的次数: {len(saved_cases)}&quot;)
+print(f&quot;拯救生效频率 (Intervention Rate): {len(saved_cases) / len(df_sim_results):.2%}&quot;)
+
+# 2. 分析被拯救者的特征
+# 我们想看看，被救回来的人，评委分是不是真的比较高？
+save_analysis = []
+
+for idx, row in saved_cases.iterrows():
+    season = row[&#x27;season&#x27;]
+    week = row[&#x27;week&#x27;]
+    
+    # 原本该死的人 (Rank淘汰者) -&gt; 被救者
+    original_loser = row[&#x27;sim_eliminated_rank&#x27;]
+    # 后来死的人 (Save淘汰者) -&gt; 替死鬼
+    new_loser = row[&#x27;sim_eliminated_save&#x27;]
+    
+    # 获取分数
+    week_data = df_merged[(df_merged[&#x27;season&#x27;] == season) &amp; (df_merged[&#x27;week&#x27;] == week)]
+    
+    try:
+        score_saved = week_data[week_data[&#x27;contestant&#x27;] == original_loser][&#x27;total_judge_score&#x27;].values[0]
+        score_eliminated = week_data[week_data[&#x27;contestant&#x27;] == new_loser][&#x27;total_judge_score&#x27;].values[0]
+        
+        # 验证是否符合逻辑：被救者的分 &gt; 被淘汰者的分
+        is_justice_served = score_saved &gt; score_eliminated
+        
+        save_analysis.append({
+            &#x27;Season&#x27;: season,
+            &#x27;Week&#x27;: week,
+            &#x27;Saved Contestant&#x27;: original_loser,
+            &#x27;Saved Score&#x27;: score_saved,
+            &#x27;Eliminated Contestant&#x27;: new_loser,
+            &#x27;Eliminated Score&#x27;: score_eliminated,
+            &#x27;Judge Preference&#x27;: &#x27;Saved Higher Score&#x27; if is_justice_served else &#x27;Saved Lower Score&#x27;
+        })
+    except:
+        pass
+
+df_save_analysis = pd.DataFrame(save_analysis)
+
+# 3. 展示典型的“拯救”案例
+print(&quot;\n--- 典型的&#x27;评委显灵&#x27;案例 (Top 5) ---&quot;)
+print(&quot;这些选手原本会被粉丝票投死，但评委因为他们技术好，把他们救回来了：&quot;)
+print(df_save_analysis[[&#x27;Season&#x27;, &#x27;Week&#x27;, &#x27;Saved Contestant&#x27;, &#x27;Saved Score&#x27;, &#x27;Eliminated Contestant&#x27;, &#x27;Eliminated Score&#x27;]].head(5))
+
+# 4. 可视化：评委拯救机制的效果
+if not df_save_analysis.empty:
+    plt.figure(figsize=(8, 5))
+    plt.style.use(&#x27;default&#x27;) 
+    plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27;
+    
+    # 散点图比较分数
+    plt.scatter(df_save_analysis[&#x27;Eliminated Score&#x27;], df_save_analysis[&#x27;Saved Score&#x27;], 
+                color=&#x27;#00A087&#x27;, s=100, alpha=0.7, edgecolors=&#x27;k&#x27;, label=&#x27;Intervention Cases&#x27;)
+    
+    # 画一条 y=x 线
+    max_score = max(df_save_analysis[&#x27;Saved Score&#x27;].max(), df_save_analysis[&#x27;Eliminated Score&#x27;].max())
+    min_score = min(df_save_analysis[&#x27;Saved Score&#x27;].min(), df_save_analysis[&#x27;Eliminated Score&#x27;].min())
+    plt.plot([min_score, max_score], [min_score, max_score], &#x27;--&#x27;, color=&#x27;gray&#x27;, alpha=0.5, label=&#x27;Equal Score Line&#x27;)
+    
+    plt.title(&quot;D. Meritocracy Check: Impact of Judges&#x27; Save&quot;, fontsize=12, weight=&#x27;bold&#x27;, loc=&#x27;left&#x27;, pad=15)
+    plt.xlabel(&quot;Score of Contestant Eliminated by Judges&quot;, fontsize=10)
+    plt.ylabel(&quot;Score of Contestant Saved by Judges&quot;, fontsize=10)
+    
+    # 添加注释
+    plt.text(min_score, max_score, &quot;Points above line:\nJudges saved the\nbetter dancer&quot;, 
+             verticalalignment=&#x27;top&#x27;, fontsize=10, color=&#x27;#00A087&#x27;, weight=&#x27;bold&#x27;)
+    
+    plt.grid(True, linestyle=&#x27;--&#x27;, alpha=0.3)
+    plt.tight_layout()
+    plt.show()
+    
+    print(&quot;\n可视化分析 (Fig D):&quot;)
+    print(&quot;图表展示了每一次评委介入时，被救者与被淘汰者的分数对比。&quot;)
+else:
+    print(&quot;未发现评委拯救机制改变结果的案例。&quot;)</pre></details><details><summary>Code cell 8</summary><pre>import matplotlib.pyplot as plt
+
+
+# ==========================================
+# 可视化: 帕累托前沿图 (Fixed Visuals)
+# ==========================================
+plt.figure(figsize=(10, 7))
+plt.style.use(&#x27;default&#x27;)
+plt.rcParams[&#x27;font.family&#x27;] = &#x27;Arial&#x27;
+
+# 提取数据
+x = df_pareto[&#x27;Popularity Index (Avg Fan Share of Survivors)&#x27;]
+y = df_pareto[&#x27;Meritocracy Index (Avg Judge Score of Survivors)&#x27;]
+labels = df_pareto[&#x27;System&#x27;]
+
+# 定义颜色和标记
+colors = [&#x27;#E64B35&#x27;, &#x27;#4DBBD5&#x27;, &#x27;#00A087&#x27;, &#x27;#3C5488&#x27;] 
+markers = [&#x27;o&#x27;, &#x27;s&#x27;, &#x27;D&#x27;, &#x27;^&#x27;]
+
+# 绘制散点
+for i in range(len(labels)):
+    plt.scatter(x[i], y[i], color=colors[i], s=250, label=labels[i], marker=markers[i], edgecolors=&#x27;k&#x27;, zorder=10)
+
+# 调整文字位置 
+# 偏移量字典: {SystemName: (x_offset, y_offset)}
+offsets = {
+    &#x27;Rank Only&#x27;: (0, -0.015),       # 向下移
+    &#x27;Percent Only&#x27;: (0, 0.012),     # 向上移
+    &#x27;Rank + Save&#x27;: (-0.0001, 0.010), # 向左上移
+    &#x27;Percent + Save&#x27;: (0.0001, 0.010) # 向右上移
+}
+
+for i, label in enumerate(labels):
+    x_off, y_off = offsets.get(label, (0, 0.01))
+    
+    # 特殊处理：Rank + Save 和 Percent + Save 靠得近，需要错开
+    ha_align = &#x27;center&#x27;
+    if label == &#x27;Rank + Save&#x27;: ha_align = &#x27;right&#x27;
+    if label == &#x27;Percent + Save&#x27;: ha_align = &#x27;left&#x27;
+    
+    plt.text(x[i] + x_off, y[i] + y_off, label, fontsize=11, 
+             ha=ha_align, va=&#x27;center&#x27;, fontweight=&#x27;bold&#x27;, 
+             bbox=dict(facecolor=&#x27;white&#x27;, alpha=0.6, edgecolor=&#x27;none&#x27;, pad=1))
+
+# 绘制帕累托前沿趋势箭头
+plt.arrow(x.min(), y.min(), (x.max()-x.min())*0.6, (y.max()-y.min())*0.6, 
+          head_width=0.001, head_length=0.01, fc=&#x27;gray&#x27;, ec=&#x27;gray&#x27;, alpha=0.15, width=0.0001)
+plt.text(x.min() + (x.max()-x.min())*0.3, y.min() + (y.max()-y.min())*0.3, 
+         &quot;Optimization Direction&quot;, rotation=35, color=&#x27;gray&#x27;, fontsize=10)
+
+plt.title(&quot;E. Pareto Optimization: Balancing Popularity &amp; Meritocracy&quot;, fontsize=14, weight=&#x27;bold&#x27;, pad=20)
+plt.xlabel(&quot;Popularity Index (Fan Share Preservation)&quot;, fontsize=12)
+plt.ylabel(&quot;Meritocracy Index (Technical Score Preservation)&quot;, fontsize=12)
+
+plt.grid(True, linestyle=&#x27;--&#x27;, alpha=0.5)
+# 调整坐标轴范围，给文字留出空间
+plt.ylim(y.min() - 0.03, y.max() + 0.03)
+plt.xlim(x.min() - 0.003, x.max() + 0.003)
+
+plt.legend(loc=&#x27;lower right&#x27;, fontsize=10, frameon=True)
+plt.tight_layout()
+plt.show()
+
+print(&quot;--- 多目标优化评估结果 ---&quot;)
+print(df_pareto)</pre></details><details><summary>Code cell 9</summary><pre></pre></details></html>

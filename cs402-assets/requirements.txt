@@ -1,0 +1,38 @@
+COMPSCI 402 – Artificial Intelligence
+Final Report
+The Development and Outlook of AI Techniques in the field of <Your research area>
+<Your names here>
+<Your emails here>
+
+
+Abstract 
+Insert a very brief paragraph to summarize your essay 
+
+1. Introduction (Briefly introduce your understanding of AI and provide an overview of the application of the AI in your research area. For example, you can discuss the current development trend and provide a roadmap of the development of AI techniques in your research area.) 
+
+
+2. A brief survey of existing methods proposed in your research area (provide a taxonomy of the existing methods; in each category, you should select one or two representative papers to provide more in-depth analysis, explain how the existing methods utilized the AI technique to solve the considered problem, and then summarize features of the existing methods in each category.)  
+
+(You can use table to summarize the features of existing methods; or you can conduct the comparative study by testing some state-of-the-art methods on your selected dataset.)
+
+3. Discussion of the related work in each category.
+
+4. Discussion (Provide an outlook on the development of AI technology in your research area based on your knowledge of your research area and your understanding of AI. You can discuss some open challenges and try to provide the corresponding potential solutions or discuss the potential research directions.) 
+
+References (at least 30 references, 60% references should be published within 5 years, blogs/website/news reports should be less than 10%; technically, blogs/website/news can be cited as footnotes.)
+	•	Use an enumerated list here for any references, such as books or journal/conference papers.
+
+
+Font size: 10-pound; single line space; two-column (There is the standard IEEE format) 
+Page limitation: minimum 8-page (including the reference section).
+
+PENALTY FOR PLAGIARISM: (Note: the bibliography will be excluded from the similarity checking.)
+
+: zero for the report.
+: -3 points 
+: -1.5 points 
+(15%, 20%]: -0.5 points 
+: no penalty
+
+
+
