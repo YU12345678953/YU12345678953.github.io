@@ -178,6 +178,75 @@
         gap: 26px
     }
 
+    /* Projects: compact horizontal scroller */
+    .projects-head {
+        align-items: center
+    }
+
+    .scroll-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px
+    }
+
+    .scroll-hint {
+        font-size: 12px;
+        color: var(--muted);
+        letter-spacing: .4px
+    }
+
+    .scroll-btn {
+        width: 34px;
+        height: 34px;
+        border: 1px solid #ddd5c9;
+        background: #fff;
+        border-radius: 50%;
+        color: var(--accent);
+        font-size: 20px;
+        line-height: 1;
+        cursor: pointer;
+        transition: background .2s, border-color .2s
+    }
+
+    .scroll-btn:hover {
+        background: #f9efeb;
+        border-color: var(--accent)
+    }
+
+    .project-scroller {
+        display: flex;
+        gap: 18px;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        scroll-behavior: smooth;
+        padding: 2px 2px 16px;
+        scrollbar-width: thin;
+        scrollbar-color: #d9cfc4 transparent
+    }
+
+    .project-scroller::-webkit-scrollbar {
+        height: 6px
+    }
+
+    .project-scroller::-webkit-scrollbar-thumb {
+        background: #d9cfc4;
+        border-radius: 3px
+    }
+
+    .project-scroller .card {
+        flex: 0 0 300px;
+        scroll-snap-align: start
+    }
+
+    .project-scroller .card img {
+        height: 140px !important
+    }
+
+    .project-scroller .card h3 {
+        font-size: 17px;
+        min-height: 46px
+    }
+
     .card {
         background: #fff;
         border-radius: 15px;
@@ -357,7 +426,7 @@
             scroll-behavior: auto
         }
     }
-.experience-row{display:grid;grid-template-columns:100px 1fr auto;align-items:center;gap:30px;padding:30px 0;border-bottom:1px solid #e4dfd5}.experience-row:last-child{border-bottom:0}.experience-logo{width:100px;height:70px;display:flex;align-items:center;justify-content:center}.experience-logo img{max-width:94px;max-height:62px;width:100%;object-fit:contain}.experience-body h3{margin:0 0 10px;font-size:23px;letter-spacing:-.4px}.experience-body p{margin:0;font-size:16px;color:var(--muted)}.experience-date{margin:0;align-self:start;padding-top:5px;color:var(--muted);font-size:14px}.experience-project{display:inline-block;margin-top:15px;font-size:14px;color:var(--accent);border-bottom:1px solid #d9b5a9;padding-bottom:4px}@media(max-width:600px){.experience-row{grid-template-columns:70px 1fr;gap:18px}.experience-logo{width:70px}.experience-date{grid-column:2;padding:0;margin-top:-4px}.experience-body h3{font-size:20px}}</style><link rel="stylesheet" href="compact.css">
+.experience-row{display:grid;grid-template-columns:100px 1fr auto;align-items:center;gap:30px;padding:30px 0;border-bottom:1px solid #e4dfd5}.experience-row:last-child{border-bottom:0}.experience-logo{width:100px;height:70px;display:flex;align-items:center;justify-content:center}.experience-logo img{max-width:94px;max-height:62px;width:100%;object-fit:contain}.experience-body h3{margin:0 0 10px;font-size:23px;letter-spacing:-.4px}.experience-body p{margin:0;font-size:16px;color:var(--muted)}.experience-date{margin:0;align-self:start;padding-top:5px;color:var(--muted);font-size:14px}.experience-project{display:inline-block;margin-top:15px;font-size:14px;color:var(--accent);border-bottom:1px solid #d9b5a9;padding-bottom:4px}@media(max-width:600px){.experience-row{grid-template-columns:70px 1fr;gap:18px}.experience-logo{width:70px}.experience-date{grid-column:2;padding:0;margin-top:-4px}.experience-body h3{font-size:20px}}.research-row{display:grid;grid-template-columns:100px 1fr;gap:26px;align-items:center;padding:22px 0;border-bottom:1px solid #e4dfd5}.research-row:last-child{border-bottom:0}.research-icon{width:100px;height:100px;display:flex;align-items:center;justify-content:center}.research-icon img{width:100%;height:100%;object-fit:contain}.research-row h3{font-size:21px;line-height:1.4;margin:0 0 8px;max-width:900px}.research-row p{font-size:13px;color:var(--muted);margin:0 0 4px}.research-row .tag{margin-top:6px}@media(max-width:600px){.research-row{grid-template-columns:70px 1fr;gap:16px}.research-icon{width:70px;height:80px}.research-row h3{font-size:18px}}.research-row{grid-template-columns:100px minmax(0,1fr) auto}.research-date{align-self:start;white-space:nowrap;font-size:14px!important;color:var(--muted);padding-top:4px;margin:0!important}.research-row h3{max-width:760px}@media(max-width:700px){.research-row{grid-template-columns:70px minmax(0,1fr)}.research-date{grid-column:2;padding:0;margin-top:-6px!important;white-space:normal}}</style><link rel="stylesheet" href="compact.css">
 <body class="portfolio-home"><header>
     <nav aria-label="Main navigation"><a href="#publications">Publications</a><a href="#industry">Industry Experience</a><a
             href="#research">Research</a><a href="#projects">Projects</a></nav><a class="contact-link"
@@ -401,37 +470,17 @@
         </article>
     </section>
     <section id="industry"><div class="section-head"><h2>Industry Experience</h2></div><div class="experience-list"><article class="experience-row"><div class="experience-logo"><img src="assets/飞猪.png" alt="Fliggy logo"></div><div class="experience-body"><h3>Fliggy Travel, Alibaba E-commerce Business Group</h3><p>Business Intelligence Intern</p></div><p class="experience-date">June–August 2026</p></article><article class="experience-row"><div class="experience-logo"><img src="assets/efund.svg" alt="E Fund logo"></div><div class="experience-body"><h3>E Fund Management Co., Ltd. </h3><p>Data Intern</p><a class="experience-project" href="https://github.com/YU12345678953/esg-agent" target="_blank" rel="noopener">ESG Agent · GitHub</a></div><p class="experience-date">May–June 2026</p></article></div></section>
-    <section id="research">
-        <div class="section-head">
-            <h2>Research</h2>
-        </div>
-        <div class="grid">
-            <article class="card"><a href="ecg.html"><img src="ecg-assets/cover.png" alt="Illustrative ECG waveform"
-                        style="width:100%;height:175px;object-fit:cover;object-position:center 40%">
-                    <div class="card-body">
-                        <h3>ECG Signal Analysis and Its Association with Hyperkalemia</h3>
-                        <p style="font-size:12px;color:#787771">ONGOING · UNDERGRADUATE RESEARCH</p>
-                        <span class="tag">SIGNAL PROCESSING</span> <span
-                            class="tag">STATISTICAL MODELING</span>
-                    </div>
-                </a></article>
-            <article class="card"><a href="https://dl.acm.org/doi/10.5555/3845315.3845348" target="_blank" rel="noopener"><img src="assets/genai-privacy.png"
-                        alt="Illustration of security and privacy in artificial intelligence"
-                        style="width:100%;height:175px;object-fit:cover">
-                    <div class="card-body">
-                        <h3>Understanding U.S. Users’ Security and Privacy Transparency Needs for Consumer-Facing Generative AI</h3>
-                        <p style="font-size:12px;color:#787771">INSPIRE LAB · SOUPS 2026</p>
-                        <span class="tag">HUMAN-COMPUTER
-                            INTERACTION</span> <span class="tag">USABLE PRIVACY</span>
-                    </div>
-                </a></article>
-        </div>
-    </section>
+    <section id="research"><div class="section-head"><h2>Research</h2></div><div class="research-list"><article class="research-row"><a class="research-icon" href="ecg.html"><img src="assets/ecg-transparent.png" alt="ECG waveform"></a><div><h3><a href="ecg.html">ECG Signal Analysis and Its Association with Hyperkalemia</a></h3><p>Undergraduate Research Assistant</p><span class="tag">SIGNAL PROCESSING</span> <span class="tag">STATISTICAL MODELING</span></div><p class="research-date">January 2026–Present</p></article><article class="research-row"><a class="research-icon" href="https://dl.acm.org/doi/10.5555/3845315.3845348" target="_blank" rel="noopener"><img src="assets/inspire-lab.png" alt="InSPIRe Lab logo" style="mix-blend-mode:multiply"></a><div><h3><a href="https://dl.acm.org/doi/10.5555/3845315.3845348" target="_blank" rel="noopener">Understanding U.S. Users’ Security and Privacy Transparency Needs for Consumer-Facing Generative AI</a></h3><p>InSPIre Lab · Undergraduate Research Assistant</p><span class="tag">HUMAN-COMPUTER INTERACTION</span> <span class="tag">USABLE PRIVACY</span></div><p class="research-date">June 2025–February 2026</p></article></div></section>
     <section id="projects">
-        <div class="section-head">
+        <div class="section-head projects-head">
             <h2>Projects</h2>
+            <div class="scroll-controls">
+                <span class="scroll-hint">Scroll to explore →</span>
+                <button class="scroll-btn" type="button" onclick="scrollProjects(-1)" aria-label="Previous projects">‹</button>
+                <button class="scroll-btn" type="button" onclick="scrollProjects(1)" aria-label="Next projects">›</button>
+            </div>
         </div>
-        <div class="grid">
+        <div class="project-scroller" id="projectScroller">
             <article class="card"><a href="stats402.html"><img src="stats402-assets/cover.png"
                         alt="Clinical monitor showing physiological waveforms"
                         style="width:100%;height:175px;object-fit:cover">
@@ -450,7 +499,7 @@
                             class="tag">SURVEY</span> <span class="tag">ARTIFICIAL INTELLIGENCE</span>
                     </div>
                 </a></article>
-            <article class="card"><a href="mcm.html"><img src="mcm-assets/cover.png" alt="Dancing with the Stars stage"
+            <article class="card"><a href="stats401.html"><img src="stats401-assets/cover.png" alt="Demumu app" style="width:100%;height:175px;object-fit:cover"><div class="card-body"><h3>Visualizing Social Discourse around Demumu</h3><p style="font-size:12px;color:#787771">SPRING 2026 · STATS401 FINAL PROJECT</p><span class="tag">DATA VISUALIZATION</span> <span class="tag">D3.JS</span></div></a></article><article class="card"><a href="mcm.html"><img src="mcm-assets/cover.png" alt="Dancing with the Stars stage"
                         style="width:100%;height:175px;object-fit:cover">
                     <div class="card-body">
                         <h3>Behind the Votes: Modeling Fairness & Suspense</h3>
@@ -486,5 +535,15 @@
     </section>
     <footer><span>© Yu Dong · Portfolio</span><a href="#home">Back to top</a></footer>
 </main>
+
+<script>
+    function scrollProjects(direction) {
+        var el = document.getElementById('projectScroller');
+        if (!el) return;
+        var card = el.querySelector('.card');
+        var step = card ? card.offsetWidth + 18 : 318;
+        el.scrollBy({left: direction * step, behavior: 'smooth'});
+    }
+</script>
 
 </html>
